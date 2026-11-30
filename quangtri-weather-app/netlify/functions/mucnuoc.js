@@ -611,6 +611,7 @@ const THAP_BAO_LU = [
   { id: null, khoaTen: 'truong long', name: 'Trường Long', fullName: 'Thôn Trường Long, Tân Gianh', viTri: 'xã Tân Gianh', lat: 17.767778, lng: 106.303472 },
   { id: '841699625661', name: 'Duy Ninh', fullName: 'Tháp báo lũ xã Duy Ninh', viTri: 'xã Ninh Châu', lat: 17.353611, lng: 106.670833 },
   { id: '841699625663', name: 'Kiến Giang', fullName: 'Tháp báo lũ thị trấn Kiến Giang', viTri: 'xã Lệ Thủy', lat: 17.223333, lng: 106.786389 },
+  { id: null, khoaTen: 'thon 3 kim ngan', name: 'Thôn 3 Kim Ngân', fullName: 'Thôn 3, Kim Ngân', viTri: 'xã Kim Ngân', lat: 17.223333, lng: 106.671333 },
   { id: null, khoaTen: 'sa nam', name: 'Sa Nam', fullName: 'Thôn Sa Nam, Vĩnh Linh', viTri: 'xã Vĩnh Linh', lat: 17.04418, lng: 106.987485 },
   { id: null, khoaTen: 'tien an', name: 'Tiên An', fullName: 'Tiên An, Vĩnh Thủy', viTri: 'xã Vĩnh Thủy', lat: 16.973722, lng: 107.036611 },
   { id: '841698320029', name: 'Bến Hải', fullName: 'Tháp báo lũ Bến Hải', viTri: 'xã Bến Hải', lat: 16.980292, lng: 107.054925 },
