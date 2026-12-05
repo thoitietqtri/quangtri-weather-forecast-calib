@@ -210,6 +210,7 @@ function thapIcon(name, current) {
 // Trạm gió + hải văn tự động (kttvtudong.com) — hiện có Cảng Quảng Trạch 1. Số liệu do function
 // `kttvtudong` lấy: gió (m/s, hướng °), sóng/mực nước biển (m, cm), cập nhật 10 phút/lần.
 const KTTV_REFRESH_MS = 5 * 60 * 1000;
+const KTTV_CU_PHUT = 30; // số liệu cũ hơn ngần này phút thì popup cảnh báo
 function capBeaufort(v) { // tốc độ gió (m/s) -> cấp gió
   if (v == null) return null;
   const nguong = [0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7];
@@ -916,15 +917,20 @@ function MapComponent() {
             {showKttvTram && kttvTram.map((s) => {
               const cap = capBeaufort(s.gio?.ff);
               const capGiat = capBeaufort(s.gio?.fxfx2m);
+              const capGiat2s = capBeaufort(s.gio?.fxfx2s);
               const songTxt = capSongText(s.haiVan?.hs);
               return (
-                <Marker key={s.id} position={[s.coords.lat, s.coords.lng]} icon={gioSongIcon(s.name, s.gio?.ff, cap)}>
+                <Marker key={s.id} position={[s.coords.lat, s.coords.lng]} icon={gioSongIcon(s.nhan || s.name, s.gio?.ff, cap)}>
                   <Popup>
                     <b>{s.fullName || s.name}</b><br />
                     {s.viTri && <>{s.viTri}<br /></>}
                     {s.t != null && <>Thời điểm đo: {gioDoVN(s.t)}<br /></>}
+                    {s.t != null && Date.now() - s.t > KTTV_CU_PHUT * 60000 && (
+                      <><span style={{ color: '#D32F2F' }}>⚠️ Số liệu cũ: đã {Math.round((Date.now() - s.t) / 60000)} phút trước, trạm có thể đang chậm truyền.</span><br /></>
+                    )}
                     <b>Gió</b> (TB 10 phút): {fmtSo(s.gio?.ff)} m/s{cap != null && <> — cấp {cap}</>}, hướng {huongGioText(s.gio?.dd)}<br />
-                    Gió giật 2 phút: {fmtSo(s.gio?.fxfx2m)} m/s{capGiat != null && <> — cấp {capGiat}</>}<br />
+                    Gió mạnh nhất 2 phút: {fmtSo(s.gio?.fxfx2m)} m/s{capGiat != null && <> — cấp {capGiat}</>}, hướng {huongGioText(s.gio?.dxdx2m)}<br />
+                    Gió mạnh nhất 2 giây: {fmtSo(s.gio?.fxfx2s)} m/s{capGiat2s != null && <> — cấp {capGiat2s}</>}, hướng {huongGioText(s.gio?.dxdx2s)}<br />
                     <b>Biển</b>: sóng TB 30 phút {fmtSo(s.haiVan?.hs, 2)} m{songTxt && <> ({songTxt})</>}<br />
                     Sóng lớn nhất: {fmtSo(s.haiVan?.hmax, 2)} m · chu kỳ {fmtSo(s.haiVan?.tp)} s<br />
                     Mực nước biển: {s.haiVan?.h == null ? '—' : Math.round(s.haiVan.h)} cm<br />
@@ -935,7 +941,7 @@ function MapComponent() {
               );
             })}
             {showKttvTram && kttvLoi && kttvTram.length === 0 && (
-              <Marker position={[17.940772, 106.515897]} icon={gioSongIcon('Cảng Quảng Trạch 1', null, null)}>
+              <Marker position={[17.940772, 106.515897]} icon={gioSongIcon('Hòn La', null, null)}>
                 <Popup>
                   <b>CẢNG QUẢNG TRẠCH 1</b><br />
                   Mũi Độc, Hòn La, Quảng Trị<br />

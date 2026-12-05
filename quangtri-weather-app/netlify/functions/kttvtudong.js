@@ -32,7 +32,7 @@ const BASE = (process.env.KTTVTUDONG_BASE || 'https://kttvtudong.com').replace(/
 const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';
 const CACHE_MS = 2 * 60 * 1000; // kết quả giữ 2 phút — nhiều người xem cũng chỉ gọi nguồn 1 lần/2 phút
-const WS_TOTAL_MS = 9000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây)
+const WS_TOTAL_MS = 8000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây, còn chừa thời gian đăng nhập)
 const WINDOW_SEC = 48 * 600; // mỗi lần LogDetail cho 48 mốc x 10 phút = 8 giờ
 const GIO_CHO_PHEP = [6, 12, 24];
 
@@ -42,6 +42,7 @@ const TRAM = [
     id: 'kttvtudong_503',
     sid: 503, // mã trang chi tiết: /kttv/detail.m/view?sid=503
     name: 'Cảng Quảng Trạch 1',
+    nhan: 'Hòn La', // nhãn ngắn dưới biểu tượng trên bản đồ
     fullName: 'CẢNG QUẢNG TRẠCH 1',
     viTri: 'Mũi Độc, Hòn La, Quảng Trị',
     lat: 17.940772,
@@ -151,16 +152,31 @@ const soHoc = (v) => {
 };
 
 // ---------------- Số liệu 10 phút qua WebSocket (LogDetail) ----------------
-// Trả về Map: mốc UTC thật (giây) -> { [mã cảm biến]: chuỗi giá trị }.
+// Trả về { rows, stat }: rows là Map mốc UTC thật (giây) -> { [mã cảm biến]: chuỗi giá trị };
+// stat là thông tin chẩn đoán (số gói nhận, thời điểm từng gói, mốc cũ/mới nhất...).
+// Máy chủ có thể trả số liệu thành NHIỀU gói, gói sau có khi tới chậm hơn 1 giây -> chờ im lặng 2 giây mới kết thúc.
+// Giai đoạn 1 chỉ xin cửa sổ mới nhất (8 giờ); giai đoạn 2 (nếu cần 12/24 giờ) xin các cửa sổ cũ hơn cùng lúc.
+const IM_LANG_MS = 2000;
+const CHO_GOI_DAU_MS = 4000;
+
 function layLogDetail(cookie, sid, mocKetThuc) {
   return new Promise((resolve, reject) => {
     const rows = new Map();
+    const t0 = Date.now();
+    const stat = { times: mocKetThuc, msgs: 0, tin: [] };
     const ws = new WebSocket(WS_DETAIL_URL, { headers: { Cookie: cookie, Origin: BASE, 'User-Agent': UA } });
     let xong = false;
-    let chiSo = 0; // cửa sổ (8 giờ) đang chờ
+    let giaiDoan = 0;
     let tYen = null;
-    let nhanDuoc = 0;
     let daGui = false;
+    const ketQua = () => {
+      const ks = [...rows.keys()];
+      stat.ms = Date.now() - t0;
+      stat.mocCuNhat = ks.length ? Math.min(...ks) * 1000 : null;
+      stat.mocMoiNhat = ks.length ? Math.max(...ks) * 1000 : null;
+      stat.soMoc = ks.length;
+      return { rows, stat };
+    };
     const ketThuc = (fn, v) => {
       if (xong) return;
       xong = true;
@@ -171,29 +187,31 @@ function layLogDetail(cookie, sid, mocKetThuc) {
     };
     // Hết giờ chung: có số liệu thì trả phần đã nhận, chưa có gì thì báo lỗi.
     const tTong = setTimeout(() => (rows.size
-      ? ketThuc(resolve, rows)
+      ? ketThuc(resolve, ketQua())
       : ketThuc(reject, new Error('kttvtudong: hết thời gian chờ số liệu (có thể phiên đăng nhập đã hết hạn)'))), WS_TOTAL_MS);
 
-    const guiCuaSo = () => {
+    const guiGiaiDoan = () => {
       daGui = true;
-      ws.send(JSON.stringify({ Ctr: 'LogDetail', Message: sid, Times: mocKetThuc[chiSo] }));
+      const ds = giaiDoan === 0 ? [mocKetThuc[0]] : mocKetThuc.slice(1);
+      for (const T of ds) ws.send(JSON.stringify({ Ctr: 'LogDetail', Message: sid, Times: T }));
       clearTimeout(tYen);
-      tYen = setTimeout(xongCuaSo, 2500); // cửa sổ không có số liệu -> đừng chờ mãi
+      tYen = setTimeout(xongGiaiDoan, CHO_GOI_DAU_MS); // giai đoạn không có số liệu -> đừng chờ mãi
     };
-    const xongCuaSo = () => {
-      chiSo++;
-      if (chiSo < mocKetThuc.length) guiCuaSo();
-      else ketThuc(resolve, rows);
+    const xongGiaiDoan = () => {
+      giaiDoan++;
+      if (giaiDoan === 1 && mocKetThuc.length > 1) guiGiaiDoan();
+      else ketThuc(resolve, ketQua());
     };
 
-    ws.on('open', () => setTimeout(() => { if (!daGui && !xong) guiCuaSo(); }, 1000)); // phòng khi máy chủ không báo "connected"
+    ws.on('open', () => setTimeout(() => { if (!daGui && !xong) guiGiaiDoan(); }, 1000)); // phòng khi máy chủ không báo "connected"
     ws.on('message', (buf) => {
       let m;
       try { m = JSON.parse(buf.toString()); } catch { return; }
       if (m.msg === 'connected') {
-        if (!daGui) guiCuaSo();
+        if (!daGui) guiGiaiDoan();
       } else if (m.msg === 'logdetail' && Array.isArray(m.data)) {
-        nhanDuoc++;
+        stat.msgs++;
+        if (stat.tin.length < 30) stat.tin.push(Date.now() - t0);
         for (const d of m.data) {
           for (const c of (d && d.data) || []) {
             if (c.v == null || c.v === '' || !(parseFloat(c.v) > -9999)) continue; // -9999 = không có số liệu
@@ -204,11 +222,11 @@ function layLogDetail(cookie, sid, mocKetThuc) {
           }
         }
         clearTimeout(tYen);
-        tYen = setTimeout(xongCuaSo, 700); // im lặng 0,7 giây = cửa sổ này đã nhận đủ
+        tYen = setTimeout(xongGiaiDoan, IM_LANG_MS);
       }
     });
     ws.on('error', (e) => ketThuc(reject, e));
-    ws.on('close', () => (rows.size || nhanDuoc ? ketThuc(resolve, rows) : ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu'))));
+    ws.on('close', () => (rows.size || stat.msgs ? ketThuc(resolve, ketQua()) : ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu'))));
   });
 }
 
@@ -217,11 +235,12 @@ async function layBang(soCuaSo) {
   const c = docCache(khoa, CACHE_MS);
   if (c) return c;
   const sid = TRAM[0].sid;
-  const bayGio = Math.floor(Date.now() / 1000 / 600) * 600; // mốc 10 phút hiện tại, như biến `localtime` của trang
-  const moc = Array.from({ length: soCuaSo }, (_, k) => bayGio - k * WINDOW_SEC);
-  const rows = await voiPhien((cookie) => layLogDetail(cookie, sid, moc));
-  boNho.set(khoa, { at: Date.now(), data: rows });
-  return rows;
+  // Mốc 10 phút làm tròn LÊN như biến `localtime` của trang (trang tải lúc 09:53 thì localtime = 10:00).
+  const mocTren = Math.ceil(Date.now() / 1000 / 600) * 600;
+  const moc = Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
+  const kq = await voiPhien((cookie) => layLogDetail(cookie, sid, moc));
+  boNho.set(khoa, { at: Date.now(), data: kq });
+  return kq;
 }
 
 // Đổi Map(mốc -> {mã cảm biến: chuỗi}) thành hàng đặt tên: { t (ms UTC thật), ff, dd, ..., h, hs, ... }.
@@ -248,7 +267,7 @@ async function layTatCa() {
   const khoa = 'tatca';
   const c = docCache(khoa, CACHE_MS);
   if (c) return c;
-  const rows = await layBang(1);
+  const { rows, stat } = await layBang(1);
   const out = [];
   for (const t of TRAM) {
     const hang = hangBang(rows, t); // mới nhất trước
@@ -259,12 +278,14 @@ async function layTatCa() {
     out.push({
       id: t.id,
       name: t.name,
+      nhan: t.nhan,
       fullName: t.fullName,
       viTri: t.viTri,
       coords: { lat: t.lat, lng: t.lng },
       t: hangGio.t, // mili-giây UTC thật của mốc số liệu gió mới nhất
       gio: lay(t.gio.cb),
       haiVan: lay(t.haiVan.cb),
+      chuanDoan: stat, // gói nhận, mốc cũ/mới nhất... để dò lỗi khi số liệu chậm
     });
   }
   boNho.set(khoa, { at: Date.now(), data: out });
@@ -345,9 +366,23 @@ async function xuLyLoai(loai, hourTho) {
   if (loai === 'hoagio') return { hour, ...(await layBaoCao('huonggio', hour, tram.gio.thietBi, docHoaGio)) };
   if (loai === 'mucnuoc') return { hour, points: await layBaoCao('mucnuochaivan', hour, tram.haiVan.thietBi, docMucNuoc) };
   // loai === 'bang': mỗi lần LogDetail là 8 giờ -> 6 giờ: 1 lần, 12 giờ: 2 lần, 24 giờ: 3 lần
-  const rows = await layBang(Math.ceil(hour / 8));
+  // Song song: lần xin nhiều cửa sổ (12/24 giờ) và lần xin cửa sổ mới nhất (thường đã có sẵn trong bộ nhớ đệm từ popup)
+  // để nếu lần nhiều cửa sổ hụt/quá giờ thì vẫn còn số liệu gần nhất để hiển thị.
+  const n = Math.ceil(hour / 8);
+  const [kqN, kq1] = await Promise.allSettled([layBang(n), n > 1 ? layBang(1) : Promise.resolve(null)]);
+  const a = kqN.status === 'fulfilled' ? kqN.value : null;
+  const b = kq1.status === 'fulfilled' ? kq1.value : null;
+  if (!a && !b) throw kqN.reason;
   const tu = Date.now() - hour * 3600 * 1000;
-  return { hour, rows: hangBang(rows, tram).filter((h) => h.t >= tu) };
+  const coSongHoacDong = (ds) => ds.some((h) => h.hs != null || h.vTP != null || h.tamNhin != null);
+  let ds = a ? hangBang(a.rows, tram).filter((h) => h.t >= tu) : [];
+  let ganNhat = false;
+  if (!coSongHoacDong(ds)) { // không có số liệu hải văn trong khoảng giờ đã chọn -> trả số liệu gần nhất (không lọc theo giờ)
+    const nguon = b || a;
+    ds = hangBang(nguon.rows, tram);
+    ganNhat = true;
+  }
+  return { hour, ganNhat, rows: ds, chuanDoan: (a || b).stat };
 }
 
 const phanHoi = (status, body, cache) => new Response(JSON.stringify(body), {

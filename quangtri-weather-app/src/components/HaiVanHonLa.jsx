@@ -345,6 +345,12 @@ export default function HaiVanHonLa({ onClose }) {
                     : tab === 'dongchay' ? <TabDongChay data={data} />
                       : tab === 'tamnhin' ? <TabTamNhin data={data} />
                         : <TabMucNuoc data={data} />}
+          {data && data.ganNhat && ['song', 'dongchay', 'tamnhin'].includes(tab) && (
+            <div className="hvhl-note hvhl-note--tight">
+              ⚠️ Chưa có số liệu trong {gio} giờ qua (số liệu mới nhất của trạm
+              {data.rows && data.rows.length ? ` lúc ${formatTime(Math.max(...data.rows.map((r) => r.t)))}` : ''}), bảng bên trên hiển thị số liệu gần nhất.
+            </div>
+          )}
           <div className="hvhl-note hvhl-note--tight">
             Nguồn: kttvtudong.com – trạm Cảng Quảng Trạch 1 (Mũi Độc, Hòn La). Tham khảo – không thay thế bản tin chính thức của Đài KTTV tỉnh Quảng Trị.
           </div>
