@@ -209,16 +209,23 @@ function layLogDetail(cookie, sid, mocKetThuc) {
       try { m = JSON.parse(buf.toString()); } catch { return; }
       if (m.msg === 'connected') {
         if (!daGui) guiGiaiDoan();
-      } else if (m.msg === 'logdetail' && Array.isArray(m.data)) {
-        stat.msgs++;
-        if (stat.tin.length < 30) stat.tin.push(Date.now() - t0);
+      } else if ((m.msg === 'logdetail' || m.msg === 'logdetaildemo') && Array.isArray(m.data)) {
+        // Trang gốc xử lý CẢ HAI loại gói: 'logdetail' (số liệu đã ghi nhật ký; ts và mốc giờ lệch +7 giờ so với epoch thật)
+        // và 'logdetaildemo' (số liệu mới nhất chưa vào nhật ký, trang tô đỏ; ts đã là epoch thật, giá trị mốc giờ lệch +7 giờ).
+        const demo = m.msg === 'logdetaildemo';
+        if (demo) stat.demo = (stat.demo || 0) + 1; else stat.msgs++;
+        if (stat.tin.length < 30) stat.tin.push([demo ? 'd' : 'l', Date.now() - t0]);
         for (const d of m.data) {
           for (const c of (d && d.data) || []) {
             if (c.v == null || c.v === '' || !(parseFloat(c.v) > -9999)) continue; // -9999 = không có số liệu
-            const slot = parseInt(c.ts, 10) - 7 * 3600;
+            const slot = parseInt(c.ts, 10) - (demo ? 0 : 7 * 3600);
             let r = rows.get(slot);
             if (!r) { r = {}; rows.set(slot, r); }
-            r[String(c.se)] = String(c.v);
+            const khoa = String(c.se);
+            if (demo && r[khoa] !== undefined) continue; // số liệu đã ghi nhật ký được ưu tiên hơn số liệu tạm
+            let v = String(c.v);
+            if (demo && v.length >= 10) v = String(parseInt(v, 10) - 7 * 3600); // mốc giờ: về epoch thật như gói 'logdetail'
+            r[khoa] = v;
           }
         }
         clearTimeout(tYen);
@@ -226,7 +233,7 @@ function layLogDetail(cookie, sid, mocKetThuc) {
       }
     });
     ws.on('error', (e) => ketThuc(reject, e));
-    ws.on('close', () => (rows.size || stat.msgs ? ketThuc(resolve, ketQua()) : ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu'))));
+    ws.on('close', () => (rows.size || stat.msgs || stat.demo ? ketThuc(resolve, ketQua()) : ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu'))));
   });
 }
 
