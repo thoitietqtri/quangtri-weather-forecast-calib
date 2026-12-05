@@ -6,3 +6,6 @@ quangtri-weather-app/data/
 quangtri-weather-app/ket-qua-hieu-chinh.csv
 *.xlsx
 quangtri-weather-app/ket-qua-hieu-chinh-mua.csv
+# File xuat tam, khong dua len repo
+quangtri-weather-app/donghoi_lethuy_*
+quangtri-weather-app/export-donghoi-lethuy.mjs

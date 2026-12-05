@@ -150,15 +150,16 @@ function alertPriority(alertInfo) {
 const VRAIN_MN_BASE_URL = 'https://mucnuoc.vrain.vn';
 const VRAIN_MN_LOGIN_URL = `${VRAIN_MN_BASE_URL}/api/vwater/public/v1/login`;
 const VRAIN_MN_DETAILS_URL = `${VRAIN_MN_BASE_URL}/d/vwater/private/v1/stats/details`;
-const VRAIN_MN_USERNAME = 'mnquangtri';
-const VRAIN_MN_PASSWORD = '123456';
+// Tài khoản đăng nhập lấy từ biến môi trường Netlify (KHÔNG ghi cứng trong mã nguồn).
+const VRAIN_MN_USERNAME = process.env.VRAIN_MN_USER;
+const VRAIN_MN_PASSWORD = process.env.VRAIN_MN_PASS;
 const VRAIN_MN_GROUP_ID = '182';
 
 const VFASS_BASE_URL = 'https://quangtri.vfass.vn';
 const VFASS_LOGIN_URL = `${VFASS_BASE_URL}/api/vrain/public/v1/login`;
 const VFASS_DETAILS_URL = `${VFASS_BASE_URL}/d/vwater/private/v2/stats/details`; // từ 20/11/2026: đường dữ liệu /api/ -> /d/ (đăng nhập giữ nguyên)
-const VFASS_USERNAME = 'quangtri';
-const VFASS_PASSWORD = '123456';
+const VFASS_USERNAME = process.env.VFASS_USER;
+const VFASS_PASSWORD = process.env.VFASS_PASS;
 const VFASS_ORG_UUID = 'f3813533-b653-4d16-945b-8359f26d6b62';
 
 // ĐỊNH DẠNG MỚI CỦA VRAIN (từ 20/11/2026): { stations:[{id,name,...}], rows:[{t, ts, v:[...]}] }
@@ -274,6 +275,7 @@ async function fetchKttvStation(station) {
 
 // ============ VRain mực nước (đăng nhập + lấy 1 lượt cho toàn bộ nhóm trạm) ============
 async function vrainMnLogin() {
+  if (!VRAIN_MN_USERNAME || !VRAIN_MN_PASSWORD) throw new Error('Thiếu biến môi trường VRAIN_MN_USER / VRAIN_MN_PASS trên Netlify');
   // Gửi ĐẦY ĐỦ header giống hệt bản Python gốc đã chạy được — server VRain
   // có vẻ kiểm tra các header này (thiếu là bị từ chối 400).
   const res = await fetchWithTimeout(VRAIN_MN_LOGIN_URL, {
@@ -477,6 +479,7 @@ async function fetchVrainMnAll() {
 // sẽ tự tính ở phía frontend từ chính chuỗi này.
 // ============ vfass (đăng nhập chung cơ chế VRain, khác domain/tổ chức) ============
 async function vfassLogin() {
+  if (!VFASS_USERNAME || !VFASS_PASSWORD) throw new Error('Thiếu biến môi trường VFASS_USER / VFASS_PASS trên Netlify');
   const res = await fetchWithTimeout(VFASS_LOGIN_URL, {
     method: 'POST',
     headers: {
