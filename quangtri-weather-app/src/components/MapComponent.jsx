@@ -10,6 +10,7 @@ import RainTable from './RainTable';
 import ForecastTable from './ForecastTable';
 import MucNuocTable from './MucNuocTable';
 import ThapBaoLuTable from './ThapBaoLuTable';
+import HaiVanHonLa from './HaiVanHonLa';
 import MucNuocChart from './MucNuocChart';
 import MucNuocHienHanh from './MucNuocHienHanh';
 import RainHourlyTable from './RainHourlyTable';
@@ -206,6 +207,49 @@ function thapIcon(name, current) {
     iconAnchor: [65, 15],
   });
 }
+// Trạm gió + hải văn tự động (kttvtudong.com) — hiện có Cảng Quảng Trạch 1. Số liệu do function
+// `kttvtudong` lấy: gió (m/s, hướng °), sóng/mực nước biển (m, cm), cập nhật 10 phút/lần.
+const KTTV_REFRESH_MS = 5 * 60 * 1000;
+function capBeaufort(v) { // tốc độ gió (m/s) -> cấp gió
+  if (v == null) return null;
+  const nguong = [0.3, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7];
+  let c = 0;
+  while (c < nguong.length && v >= nguong[c]) c++;
+  return c;
+}
+function mauCapGio(cap) {
+  if (cap == null) return '#9E9E9E';
+  if (cap <= 3) return '#1976D2';
+  if (cap <= 5) return '#F9A825';
+  if (cap <= 7) return '#EF6C00';
+  return '#D32F2F';
+}
+const HUONG_GIO = ['Bắc', 'Đông Bắc', 'Đông', 'Đông Nam', 'Nam', 'Tây Nam', 'Tây', 'Tây Bắc'];
+function huongGioText(deg) {
+  if (deg == null) return '—';
+  return `${HUONG_GIO[Math.round((((deg % 360) + 360) % 360) / 45) % 8]} (${Math.round(deg)}°)`;
+}
+function capSongText(hs) { // độ cao sóng (m) -> trạng thái biển (thang Douglas)
+  if (hs == null) return null;
+  const ds = [[0.1, 'Lặng sóng'], [0.5, 'Gợn sóng'], [1.25, 'Sóng nhẹ'], [2.5, 'Sóng vừa'], [4, 'Sóng lớn'], [6, 'Sóng rất lớn'], [9, 'Sóng cực lớn'], [14, 'Sóng dữ dội']];
+  if (hs === 0) return 'Biển lặng';
+  for (const [max, ten] of ds) if (hs < max) return ten;
+  return 'Biển đặc biệt dữ dội';
+}
+const fmtSo = (v, n = 1) => (v == null ? '—' : Number(v).toFixed(n).replace('.', ','));
+function gioSongIcon(name, ff, cap) {
+  const color = mauCapGio(cap);
+  const svg = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10a3 3 0 1 0-3-3"/><path d="M3 12h15a3 3 0 1 1-3 3"/><path d="M3 16h6"/></svg>`;
+  return L.divIcon({
+    className: 'mucnuoc-marker',
+    html: `<div class="mucnuoc-marker__wrap">
+      <span class="mucnuoc-marker__circle" style="background:${color}">${svg}</span>
+      <span class="mucnuoc-marker__label" style="background:${color}">${name}${ff != null ? ` (${fmtSo(ff)} m/s)` : ''}</span>
+    </div>`,
+    iconSize: [130, 48],
+    iconAnchor: [65, 15],
+  });
+}
 // Giờ đo (giờ VN) của điểm số liệu mới nhất — t là mili-giây UTC thật.
 function gioDoVN(t) {
   const d = new Date(t + 7 * 3600 * 1000);
@@ -297,10 +341,13 @@ function MapComponent() {
   const [showMucNuoc, setShowMucNuoc] = useState(true);
   const [showMucNuocTable, setShowMucNuocTable] = useState(false);
   const [showThapBaoLuTable, setShowThapBaoLuTable] = useState(false);
+  const [showHaiVanHonLa, setShowHaiVanHonLa] = useState(false);
   const [showMucNuocChart, setShowMucNuocChart] = useState(false);
   const [showMucNuocHienHanh, setShowMucNuocHienHanh] = useState(false);
   const [thapBaoLu, setThapBaoLu] = useState([]); // tháp báo lũ (độ sâu ngập) — lớp riêng
   const [showThapBaoLu, setShowThapBaoLu] = useState(true);
+  const [kttvTram, setKttvTram] = useState([]); // trạm gió + hải văn kttvtudong.com
+  const [showKttvTram, setShowKttvTram] = useState(true);
   const [rainHourlyStations, setRainHourlyStations] = useState([]);
   const [showRainHourlyTable, setShowRainHourlyTable] = useState(false);
   const [showRainHourlyChart, setShowRainHourlyChart] = useState(false);
@@ -425,6 +472,20 @@ function MapComponent() {
     };
     loadThap();
     const timer = setInterval(loadThap, MUCNUOC_REFRESH_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, []);
+
+  // Trạm gió + hải văn (kttvtudong.com): function tự đăng nhập, bị lỗi/chưa cấu hình thì không hiện trạm.
+  useEffect(() => {
+    let cancelled = false;
+    const loadKttv = () => {
+      fetch('/.netlify/functions/kttvtudong')
+        .then((r) => r.json())
+        .then((ds) => { if (!cancelled) setKttvTram(Array.isArray(ds) ? ds : []); })
+        .catch((err) => console.error('[Trạm gió–sóng] Lỗi tải:', err));
+    };
+    loadKttv();
+    const timer = setInterval(loadKttv, KTTV_REFRESH_MS);
     return () => { cancelled = true; clearInterval(timer); };
   }, []);
 
@@ -656,6 +717,10 @@ function MapComponent() {
             🗼 Tháp báo lũ
           </label>
           <label className="toolbar-rain-toggle">
+            <input type="checkbox" checked={showKttvTram} onChange={(e) => setShowKttvTram(e.target.checked)} />
+            🌬️ Trạm gió–sóng
+          </label>
+          <label className="toolbar-rain-toggle">
             <input type="checkbox" checked={showRiver} onChange={(e) => setShowRiver(e.target.checked)} />
             🏞️ Mạng lưới sông
           </label>
@@ -680,6 +745,7 @@ function MapComponent() {
             <button onClick={() => { setShowMuaThoiDoan(true); setShowMenu(false); }}><MenuIcon ten="duong" /><span>Đồ thị mưa theo thời đoạn</span></button>
             <button onClick={() => { setShowMucNuocTable(true); setShowMenu(false); }}><MenuIcon ten="giot" /><span>Mực nước thực đo</span></button>
             <button onClick={() => { setShowThapBaoLuTable(true); setShowMenu(false); }}><MenuIcon ten="giot" /><span>Mực nước Tháp báo lũ</span></button>
+            <button onClick={() => { setShowHaiVanHonLa(true); setShowMenu(false); }}><MenuIcon ten="song" /><span>Hải văn Cảng Hòn La</span></button>
             <button onClick={() => { setShowMucNuocChart(true); setShowMenu(false); }}><MenuIcon ten="cot" /><span>Biểu đồ mực nước</span></button>
             <button onClick={() => { setShowMucNuocHienHanh(true); setShowMenu(false); }}><MenuIcon ten="dongHoDo" /><span>Mực nước hiện hành (cột)</span></button>
             <button onClick={() => { setShowForecastTable(true); setShowMenu(false); }}><MenuIcon ten="mayNang" /><span>Dự báo các yếu tố: Mưa/Nhiệt/Gió</span></button>
@@ -694,7 +760,7 @@ function MapComponent() {
       <GopY
         mo={showGopY}
         onDong={() => setShowGopY(false)}
-        nguCanh={[selectedName && `xã/phường ${selectedName}`, showRadar && 'ảnh radar', showRainTable && 'mưa thực đo theo thời đoạn', showRainHourlyTable && 'mưa thực đo theo giờ', showMucNuocTable && 'mực nước thực đo', showThapBaoLuTable && 'mực nước tháp báo lũ',showMucNuocChart && 'biểu đồ mực nước', showForecastTable && 'dự báo mưa/nhiệt/gió', showDuBaoMucNuoc && 'dự báo mực nước các trạm'].filter(Boolean).join(', ')}
+        nguCanh={[selectedName && `xã/phường ${selectedName}`, showRadar && 'ảnh radar', showRainTable && 'mưa thực đo theo thời đoạn', showRainHourlyTable && 'mưa thực đo theo giờ', showMucNuocTable && 'mực nước thực đo', showThapBaoLuTable && 'mực nước tháp báo lũ', showHaiVanHonLa && 'hải văn Cảng Hòn La (gió, hoa gió)',showMucNuocChart && 'biểu đồ mực nước', showForecastTable && 'dự báo mưa/nhiệt/gió', showDuBaoMucNuoc && 'dự báo mực nước các trạm'].filter(Boolean).join(', ')}
       />
       {showRainTable && <RainTable stations={rainStations} onClose={() => setShowRainTable(false)} />}
       {showDuBaoMucNuoc && <DuBaoMucNuoc mauTheoMaTram={mauCapBaoDongTheoMaTram(mucNuocStations)} onClose={() => setShowDuBaoMucNuoc(false)} />}
@@ -703,6 +769,7 @@ function MapComponent() {
       {showMuaThoiDoan && <MuaThoiDoanChart stations={rainHourlyStations} onClose={() => setShowMuaThoiDoan(false)} />}
       {showMucNuocTable && <MucNuocTable stations={mucNuocStations} onClose={() => setShowMucNuocTable(false)} />}
       {showThapBaoLuTable && <ThapBaoLuTable stations={thapBaoLu} onClose={() => setShowThapBaoLuTable(false)} />}
+      {showHaiVanHonLa && <HaiVanHonLa onClose={() => setShowHaiVanHonLa(false)} />}
       {showMucNuocChart && <MucNuocChart stations={mucNuocStations} rainStations={rainHourlyStations} onClose={() => setShowMucNuocChart(false)} />}
       {showMucNuocHienHanh && <MucNuocHienHanh stations={mucNuocStations} onClose={() => setShowMucNuocHienHanh(false)} />}
       {showForecastTable && (
@@ -837,6 +904,26 @@ function MapComponent() {
                     {current != null && (current >= THAP_NGAP_MIN
                       ? <>🔴 Có ngập (từ {THAP_NGAP_MIN}m trở lên)</>
                       : <>🔵 Chưa ngập (dưới {THAP_NGAP_MIN}m)</>)}
+                  </Popup>
+                </Marker>
+              );
+            })}
+            {showKttvTram && kttvTram.map((s) => {
+              const cap = capBeaufort(s.gio?.ff);
+              const capGiat = capBeaufort(s.gio?.fxfx2m);
+              const songTxt = capSongText(s.haiVan?.hs);
+              return (
+                <Marker key={s.id} position={[s.coords.lat, s.coords.lng]} icon={gioSongIcon(s.name, s.gio?.ff, cap)}>
+                  <Popup>
+                    <b>{s.fullName || s.name}</b><br />
+                    {s.viTri && <>{s.viTri}<br /></>}
+                    {s.t != null && <>Thời điểm đo: {gioDoVN(s.t)}<br /></>}
+                    <b>Gió</b> (TB 10 phút): {fmtSo(s.gio?.ff)} m/s{cap != null && <> — cấp {cap}</>}, hướng {huongGioText(s.gio?.dd)}<br />
+                    Gió giật 2 phút: {fmtSo(s.gio?.fxfx2m)} m/s{capGiat != null && <> — cấp {capGiat}</>}<br />
+                    <b>Biển</b>: sóng TB 30 phút {fmtSo(s.haiVan?.hs, 2)} m{songTxt && <> ({songTxt})</>}<br />
+                    Sóng lớn nhất: {fmtSo(s.haiVan?.hmax, 2)} m · chu kỳ {fmtSo(s.haiVan?.tp)} s<br />
+                    Mực nước biển: {s.haiVan?.h == null ? '—' : Math.round(s.haiVan.h)} cm<br />
+                    Tầm nhìn xa: {s.haiVan?.tamNhin == null ? '—' : `${fmtSo(s.haiVan.tamNhin / 1000)} km`}
                   </Popup>
                 </Marker>
               );

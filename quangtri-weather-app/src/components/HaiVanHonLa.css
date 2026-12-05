@@ -1,0 +1,64 @@
+/* Cửa sổ "Hải văn Cảng Hòn La" — dùng chung khung của MucNuocTable.css, chỉ thêm tab/biểu đồ/hoa gió. */
+.hvhl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #0D1B2A;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.hvhl-tabs, .hvhl-hours { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.hvhl-tabs button, .hvhl-hours button {
+  border: 1px solid #1565C0;
+  background: transparent;
+  color: #fff;
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.hvhl-tabs button.on, .hvhl-hours button.on {
+  background: #1565C0;
+  font-weight: 700;
+}
+
+.hvhl-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: #0D1B2A;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+}
+
+.hvhl-chart { flex: none; height: 260px; padding: 8px 12px 0; }
+
+.hvhl-table-wrap {
+  flex: none;
+  max-height: 320px;
+  overflow: auto;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.hvhl-table td, .hvhl-table th { min-width: 90px; }
+
+.hvhl-note { padding: 14px 18px; font-size: 13px; color: #cfd8e3; line-height: 1.45; }
+.hvhl-note--tight { padding: 6px 14px; font-size: 12px; flex: none; }
+.hvhl-note--err { color: #ffab91; }
+
+.hvhl-rose-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 24px; padding: 10px 14px; }
+.hvhl-rose { width: min(100%, 360px); height: auto; }
+.hvhl-rose-info { flex: 1 1 220px; max-width: 360px; }
+.hvhl-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; padding: 4px 14px; }
+.hvhl-legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: middle; }
+
+@media (max-width: 768px) {
+  .hvhl-chart { height: 230px; padding: 8px 2px 0; }
+  .hvhl-table-wrap { max-height: 260px; }
+}
