@@ -4,12 +4,17 @@ import './MucNuocTable.css'; // dùng chung khung/bảng với các cửa sổ s
 import './HaiVanHonLa.css';
 
 // Cửa sổ "Hải văn Cảng Hòn La" (trạm Cảng Quảng Trạch 1 — kttvtudong.com).
-// Hiện có 2 tab: Gió (bảng + biểu đồ 10 phút) và Hoa gió. Số liệu lấy từ function `kttvtudong`
-// (?loai=gio | hoagio). Các tab sóng sẽ thêm sau.
+// Các tab: Gió, Hoa gió, Sóng, Dòng chảy, Tầm nhìn xa, Mực nước biển. Số liệu lấy từ function `kttvtudong`
+// (?loai=gio | hoagio | bang | mucnuoc). Trạm không có cảm biến hướng sóng nên không có "hoa sóng":
+// cột "Hướng Dir TP" của trang gốc là hướng DÒNG CHẢY (xem tab Dòng chảy).
 
 const TABS = [
   { id: 'gio', nhan: '🌬️ Gió', loai: 'gio' },
   { id: 'hoagio', nhan: '🧭 Hoa gió', loai: 'hoagio' },
+  { id: 'song', nhan: '🌊 Sóng', loai: 'bang' },
+  { id: 'dongchay', nhan: '↗️ Dòng chảy', loai: 'bang' },
+  { id: 'tamnhin', nhan: '👁️ Tầm nhìn xa', loai: 'bang' },
+  { id: 'mucnuoc', nhan: '📏 Mực nước biển', loai: 'mucnuoc' },
 ];
 const GIO_CHON = [6, 12, 24];
 
@@ -169,6 +174,124 @@ function TabHoaGio({ data }) {
   );
 }
 
+// ---------- Khung biểu đồ + bảng dùng chung cho Sóng / Dòng chảy / Mực nước biển ----------
+// diem: [{ t, ...}] tăng dần theo thời gian; duong: [{ khoa, ten, mau }]; cot: [{ ten, lay(p) -> chữ }]
+function BieuDoBang({ diem, duong, donVi, cot, trong }) {
+  const chart = useMemo(() => diem.map((p) => ({ ...p, time: formatTime(p.t) })), [diem]);
+  const moiNhat = useMemo(() => [...diem].reverse(), [diem]);
+  if (diem.length === 0) return <div className="hvhl-note">{trong}</div>;
+  return (
+    <>
+      <div className="hvhl-chart">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={chart} margin={{ top: 10, right: 20, left: 0, bottom: 40 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.15)" />
+            <XAxis dataKey="time" angle={-45} textAnchor="end" height={60} interval="preserveStartEnd" minTickGap={24} tick={{ fontSize: 10, fill: '#fff' }} stroke="rgba(255,255,255,0.4)" />
+            <YAxis domain={['auto', 'auto']} tick={{ fontSize: 11, fill: '#fff' }} stroke="rgba(255,255,255,0.4)" width={42} label={{ value: donVi, position: 'insideTopLeft', fill: '#cfd8e3', fontSize: 10 }} />
+            <Tooltip contentStyle={{ background: '#0D1B2A', border: '1px solid #1565C0', color: '#fff' }} formatter={(v, n) => [`${fmt(v, 2)} ${donVi}`, n]} />
+            {duong.map((d) => (
+              <Line key={d.khoa} type="monotone" dataKey={d.khoa} name={d.ten} stroke={d.mau} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="hvhl-table-wrap">
+        <table className="mucnuoc-table hvhl-table">
+          <thead>
+            <tr><th>Thời gian (giờ VN)</th>{cot.map((c) => <th key={c.ten}>{c.ten}</th>)}</tr>
+          </thead>
+          <tbody>
+            {moiNhat.map((p) => (
+              <tr key={p.t}>
+                <td>{formatTime(p.t)}</td>
+                {cot.map((c) => <td key={c.ten}>{c.lay(p)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+const tangDan = (rows, khoa) => [...(rows || [])].filter((p) => p[khoa] != null).sort((a, b) => a.t - b.t);
+
+// Trạng thái biển theo độ cao sóng (thang Douglas) — cùng ngưỡng với popup trên bản đồ.
+function trangThaiSong(hs) {
+  if (hs == null) return '—';
+  if (hs === 0) return 'Biển lặng';
+  const ds = [[0.1, 'Lặng sóng'], [0.5, 'Gợn sóng'], [1.25, 'Sóng nhẹ'], [2.5, 'Sóng vừa'], [4, 'Sóng lớn'], [6, 'Sóng rất lớn'], [9, 'Sóng cực lớn'], [14, 'Sóng dữ dội']];
+  for (const [max, ten] of ds) if (hs < max) return ten;
+  return 'Biển đặc biệt dữ dội';
+}
+
+function TabSong({ data }) {
+  const diem = useMemo(() => tangDan(data.rows, 'hs'), [data]);
+  return (
+    <BieuDoBang
+      diem={diem}
+      donVi="m"
+      duong={[{ khoa: 'hs', ten: 'Độ cao sóng', mau: '#42A5F5' }, { khoa: 'hmax', ten: 'Độ cao sóng max', mau: '#EF5350' }]}
+      cot={[
+        { ten: 'Độ cao sóng (m)', lay: (p) => fmt(p.hs, 3) },
+        { ten: 'Độ cao sóng max (m)', lay: (p) => fmt(p.hmax, 3) },
+        { ten: 'Chu kỳ sóng (s)', lay: (p) => fmt(p.tp, 1) },
+        { ten: 'Trạng thái biển', lay: (p) => trangThaiSong(p.hs) },
+      ]}
+      trong="Chưa có số liệu sóng trong khoảng thời gian này (sóng đo 30 phút một số liệu)."
+    />
+  );
+}
+
+function TabDongChay({ data }) {
+  const diem = useMemo(() => tangDan(data.rows, 'vTP'), [data]);
+  return (
+    <>
+      <BieuDoBang
+        diem={diem}
+        donVi="m/s"
+        duong={[{ khoa: 'vTP', ten: 'Vận tốc dòng chảy', mau: '#26A69A' }]}
+        cot={[
+          { ten: 'Vận tốc (m/s)', lay: (p) => fmt(p.vTP, 3) },
+          { ten: 'Hướng', lay: (p) => huongText(p.dirTP) },
+        ]}
+        trong="Chưa có số liệu dòng chảy trong khoảng thời gian này."
+      />
+      <div className="hvhl-note hvhl-note--tight">Theo chú thích cột "Vận tốc TP / Hướng Dir TP" của trang kttvtudong.com: vận tốc và hướng dòng chảy (trạm không đo hướng sóng).</div>
+    </>
+  );
+}
+
+function TabTamNhin({ data }) {
+  // Trang gốc ghi tầm nhìn xa theo mét; biểu đồ vẽ theo km cho dễ đọc.
+  const diem = useMemo(() => tangDan(data.rows, 'tamNhin').map((p) => ({ ...p, km: p.tamNhin / 1000 })), [data]);
+  return (
+    <BieuDoBang
+      diem={diem}
+      donVi="km"
+      duong={[{ khoa: 'km', ten: 'Tầm nhìn xa', mau: '#FDD835' }]}
+      cot={[
+        { ten: 'Tầm nhìn xa (km)', lay: (p) => fmt(p.km, 1) },
+        { ten: 'Tầm nhìn xa (m)', lay: (p) => fmt(p.tamNhin, 0) },
+      ]}
+      trong="Chưa có số liệu tầm nhìn xa trong khoảng thời gian này."
+    />
+  );
+}
+
+function TabMucNuoc({ data }) {
+  const diem = useMemo(() => [...(data.points || [])].filter((p) => p.v != null).sort((a, b) => a.t - b.t), [data]);
+  return (
+    <BieuDoBang
+      diem={diem}
+      donVi="cm"
+      duong={[{ khoa: 'v', ten: 'Mực nước biển', mau: '#42A5F5' }]}
+      cot={[{ ten: 'Mực nước biển (cm)', lay: (p) => fmt(p.v, 0) }]}
+      trong="Chưa có số liệu mực nước biển trong khoảng thời gian này."
+    />
+  );
+}
+
 // ---------- Cửa sổ ----------
 export default function HaiVanHonLa({ onClose }) {
   const [tab, setTab] = useState('gio');
@@ -216,7 +339,12 @@ export default function HaiVanHonLa({ onClose }) {
         <div className="hvhl-body">
           {loi ? <div className="hvhl-note hvhl-note--err">⚠️ {loi}</div>
             : !data ? <div className="hvhl-note">⏳ Đang tải số liệu...</div>
-              : tab === 'gio' ? <TabGio data={data} /> : <TabHoaGio data={data} />}
+              : tab === 'gio' ? <TabGio data={data} />
+                : tab === 'hoagio' ? <TabHoaGio data={data} />
+                  : tab === 'song' ? <TabSong data={data} />
+                    : tab === 'dongchay' ? <TabDongChay data={data} />
+                      : tab === 'tamnhin' ? <TabTamNhin data={data} />
+                        : <TabMucNuoc data={data} />}
           <div className="hvhl-note hvhl-note--tight">
             Nguồn: kttvtudong.com – trạm Cảng Quảng Trạch 1 (Mũi Độc, Hòn La). Tham khảo – không thay thế bản tin chính thức của Đài KTTV tỉnh Quảng Trị.
           </div>

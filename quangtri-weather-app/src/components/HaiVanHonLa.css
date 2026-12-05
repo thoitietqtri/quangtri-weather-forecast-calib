@@ -11,13 +11,14 @@
 }
 
 .hvhl-tabs, .hvhl-hours { display: flex; gap: 6px; flex-wrap: wrap; }
+.hvhl-tabs { flex: 1 1 auto; }
 
 .hvhl-tabs button, .hvhl-hours button {
   border: 1px solid #1565C0;
   background: transparent;
   color: #fff;
   border-radius: 999px;
-  padding: 5px 14px;
+  padding: 5px 12px;
   font-size: 13px;
   cursor: pointer;
 }

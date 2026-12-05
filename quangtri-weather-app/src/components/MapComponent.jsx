@@ -348,6 +348,7 @@ function MapComponent() {
   const [showThapBaoLu, setShowThapBaoLu] = useState(true);
   const [kttvTram, setKttvTram] = useState([]); // trạm gió + hải văn kttvtudong.com
   const [showKttvTram, setShowKttvTram] = useState(true);
+  const [kttvLoi, setKttvLoi] = useState(null); // lý do không tải được số liệu trạm (hiện trong popup để dễ chẩn đoán)
   const [rainHourlyStations, setRainHourlyStations] = useState([]);
   const [showRainHourlyTable, setShowRainHourlyTable] = useState(false);
   const [showRainHourlyChart, setShowRainHourlyChart] = useState(false);
@@ -481,8 +482,12 @@ function MapComponent() {
     const loadKttv = () => {
       fetch('/.netlify/functions/kttvtudong')
         .then((r) => r.json())
-        .then((ds) => { if (!cancelled) setKttvTram(Array.isArray(ds) ? ds : []); })
-        .catch((err) => console.error('[Trạm gió–sóng] Lỗi tải:', err));
+        .then((ds) => {
+          if (cancelled) return;
+          if (Array.isArray(ds)) { setKttvTram(ds); setKttvLoi(null); }
+          else { setKttvTram([]); setKttvLoi((ds && ds.error) || 'Không tải được số liệu'); }
+        })
+        .catch((err) => { console.error('[Trạm gió–sóng] Lỗi tải:', err); if (!cancelled) setKttvLoi(err.message || 'Không tải được số liệu'); });
     };
     loadKttv();
     const timer = setInterval(loadKttv, KTTV_REFRESH_MS);
@@ -760,7 +765,7 @@ function MapComponent() {
       <GopY
         mo={showGopY}
         onDong={() => setShowGopY(false)}
-        nguCanh={[selectedName && `xã/phường ${selectedName}`, showRadar && 'ảnh radar', showRainTable && 'mưa thực đo theo thời đoạn', showRainHourlyTable && 'mưa thực đo theo giờ', showMucNuocTable && 'mực nước thực đo', showThapBaoLuTable && 'mực nước tháp báo lũ', showHaiVanHonLa && 'hải văn Cảng Hòn La (gió, hoa gió)',showMucNuocChart && 'biểu đồ mực nước', showForecastTable && 'dự báo mưa/nhiệt/gió', showDuBaoMucNuoc && 'dự báo mực nước các trạm'].filter(Boolean).join(', ')}
+        nguCanh={[selectedName && `xã/phường ${selectedName}`, showRadar && 'ảnh radar', showRainTable && 'mưa thực đo theo thời đoạn', showRainHourlyTable && 'mưa thực đo theo giờ', showMucNuocTable && 'mực nước thực đo', showThapBaoLuTable && 'mực nước tháp báo lũ', showHaiVanHonLa && 'hải văn Cảng Hòn La (gió, sóng, dòng chảy, mực nước biển)',showMucNuocChart && 'biểu đồ mực nước', showForecastTable && 'dự báo mưa/nhiệt/gió', showDuBaoMucNuoc && 'dự báo mực nước các trạm'].filter(Boolean).join(', ')}
       />
       {showRainTable && <RainTable stations={rainStations} onClose={() => setShowRainTable(false)} />}
       {showDuBaoMucNuoc && <DuBaoMucNuoc mauTheoMaTram={mauCapBaoDongTheoMaTram(mucNuocStations)} onClose={() => setShowDuBaoMucNuoc(false)} />}
@@ -923,11 +928,22 @@ function MapComponent() {
                     <b>Biển</b>: sóng TB 30 phút {fmtSo(s.haiVan?.hs, 2)} m{songTxt && <> ({songTxt})</>}<br />
                     Sóng lớn nhất: {fmtSo(s.haiVan?.hmax, 2)} m · chu kỳ {fmtSo(s.haiVan?.tp)} s<br />
                     Mực nước biển: {s.haiVan?.h == null ? '—' : Math.round(s.haiVan.h)} cm<br />
-                    Tầm nhìn xa: {s.haiVan?.tamNhin == null ? '—' : `${fmtSo(s.haiVan.tamNhin / 1000)} km`}
+                    Tầm nhìn xa: {s.haiVan?.tamNhin == null ? '—' : `${fmtSo(s.haiVan.tamNhin / 1000)} km`}<br />
+                    <button type="button" className="kttv-popup-btn" onClick={() => setShowHaiVanHonLa(true)}>📊 Bảng &amp; biểu đồ hải văn</button>
                   </Popup>
                 </Marker>
               );
             })}
+            {showKttvTram && kttvLoi && kttvTram.length === 0 && (
+              <Marker position={[17.940772, 106.515897]} icon={gioSongIcon('Cảng Quảng Trạch 1', null, null)}>
+                <Popup>
+                  <b>CẢNG QUẢNG TRẠCH 1</b><br />
+                  Mũi Độc, Hòn La, Quảng Trị<br />
+                  ⚠️ Chưa tải được số liệu: {kttvLoi}<br />
+                  <button type="button" className="kttv-popup-btn" onClick={() => setShowHaiVanHonLa(true)}>📊 Bảng &amp; biểu đồ hải văn</button>
+                </Popup>
+              </Marker>
+            )}
             {renderPopup()}
           </MapContainer>
         ) : (

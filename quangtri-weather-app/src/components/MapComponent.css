@@ -550,3 +550,15 @@ input[type="date"] {
     font-size: 16px;
   }
 }
+
+/* Nút trong popup trạm gió–sóng (kttvtudong) mở cửa sổ "Hải văn Cảng Hòn La" */
+.kttv-popup-btn {
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background: #1565C0;
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}

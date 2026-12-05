@@ -2,37 +2,39 @@
 //
 // Trạm đo gió + hải văn tự động trên kttvtudong.com (hiện có: CẢNG QUẢNG TRẠCH 1, Mũi Độc, Hòn La).
 //
-// Trang web này nạp số liệu "Bảng tin" qua WebSocket, không có API REST công khai. Cách lấy
-// (làm đúng như trình duyệt):
-//   1) GET  /admin  -> lấy cookie phiên + các ô ẩn của ASP.NET WebForms (__VIEWSTATE, ...).
+// Trang web không có API REST công khai; hàm làm đúng như trình duyệt:
+//   1) GET  /admin  -> cookie phiên + các ô ẩn của ASP.NET WebForms (__VIEWSTATE, ...).
 //   2) POST /admin  -> đăng nhập (ctl29$username, ctl29$password, ctl29$butSigns) -> 302 + cookie "prweb".
-//   3) Mở wss://.../api/crm/connect kèm cookie, gửi {"Ctr":"Online",...} rồi {"Ctr":"Home",...}
-//      -> máy chủ trả gói "hometb" đầu tiên: mảng các thiết bị { id, data:[{ts, se, v, t}] }.
-//   4) Lấy đúng 2 thiết bị của trạm: 2524 (gió) và 2525 (hải văn), ghép theo mã cảm biến `se`.
+//   3a) Số liệu 10 phút (gió + hải văn): mở wss://.../kttvtudong?view=detail, nhận {msg:"connected"},
+//       gửi {"Ctr":"LogDetail","Message":<sid trạm>,"Times":<mốc 10 phút hiện tại, giây UTC>} ->
+//       máy chủ trả các gói {msg:"logdetail", data:[{ data:[{ts, se, v}] }]} cho 48 mốc (8 giờ) kết thúc ở "Times".
+//       (Đây là đúng cách trang chi tiết /kttv/detail.m/view?sid=503 nạp bảng số liệu — file kWeb.KTTVDetail.js.)
+//   3b) Biểu đồ: POST /kttv/ajax/report/{tocdogio|huonggio|mucnuochaivan}?hour=N, form `sdid` = mã thiết bị.
 //
-// Quy ước thời gian: `ts` (giây) là GIỜ VIỆT NAM ghi như giờ UTC -> trừ 7 giờ ra mili-giây UTC thật.
-// Các cảm biến TGXH* (t = 3) lưu thẳng mốc UTC thật (giây).
+// Quy ước thời gian: `ts` (giây) và các mốc `l` là GIỜ VIỆT NAM ghi như giờ UTC -> trừ 7 giờ ra UTC thật.
+// Giá trị dạng mốc thời gian (TGXH*, 10 chữ số) đã là UTC thật (giây). v <= -9999 là "không có số liệu".
 //
 // Tài khoản đăng nhập KHÔNG để trong mã: đặt 2 biến môi trường trên Netlify
 //   KTTVTUDONG_USER, KTTVTUDONG_PASS
 // Biến tùy chọn KTTVTUDONG_BASE (mặc định https://kttvtudong.com) chỉ dùng khi thử nghiệm.
 //
-// Trả về:
-//   (mặc định)         mảng các trạm [{ id, name, fullName, viTri, coords, t, gio:{...}, haiVan:{...} }];
-//                      giá trị thiếu = null. Lỗi -> { error } (app bỏ qua, không hiện trạm).
-//   ?loai=gio&hour=24  chuỗi gió 10 phút: { hour, points:[{ t (ms UTC thật), v (m/s), d (độ) }] }
-//   ?loai=hoagio&hour=24 hoa gió: { hour, bins:[tên cấp tốc độ], rows:[{ huong, v:[% theo từng cấp] }] }
-//
-// Hai nhánh ?loai= gọi các yêu cầu biểu đồ của trang (POST /kttv/ajax/report/tocdogio | huonggio,
-// form `sdid` = mã thiết bị gió, query `hour` = số giờ), dùng chung phiên đăng nhập ở trên.
+// Trả về (JSON):
+//   (mặc định)            mảng trạm [{ id, name, fullName, viTri, coords, t, gio:{...}, haiVan:{...} }] — giá trị mới
+//                         nhất của từng cảm biến trong 8 giờ qua; thiếu = null. Lỗi -> { error }.
+//   ?loai=bang&hour=24    bảng 10 phút: { hour, rows:[{ t (ms UTC thật), ff, dd, ..., hs, hmax, tp, vTP, dirTP, h, ... }] }
+//   ?loai=gio&hour=24     chuỗi gió 10 phút: { hour, points:[{ t, v (m/s), d (độ) }] }
+//   ?loai=hoagio&hour=24  hoa gió: { hour, bins:[...], rows:[{ huong, v:[% theo từng cấp] }] }
+//   ?loai=mucnuoc&hour=24 mực nước biển 30 phút: { hour, points:[{ t, v (cm) }] }
 
 import WebSocket from 'ws';
 
 const BASE = (process.env.KTTVTUDONG_BASE || 'https://kttvtudong.com').replace(/\/+$/, '');
-const WS_URL = `${BASE.replace(/^http/i, 'ws')}/api/crm/connect`;
+const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';
 const CACHE_MS = 2 * 60 * 1000; // kết quả giữ 2 phút — nhiều người xem cũng chỉ gọi nguồn 1 lần/2 phút
-const WS_TIMEOUT_MS = 8000;
+const WS_TOTAL_MS = 9000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây)
+const WINDOW_SEC = 48 * 600; // mỗi lần LogDetail cho 48 mốc x 10 phút = 8 giờ
+const GIO_CHO_PHEP = [6, 12, 24];
 
 // ---- Danh sách trạm: mã thiết bị và mã cảm biến (đã đối chiếu với thẻ trên trang lúc 16:10–16:30 04/12/2026) ----
 const TRAM = [
@@ -51,6 +53,8 @@ const TRAM = [
     },
     haiVan: {
       thietBi: '2525',
+      // h: mực nước biển (cm) · hs: độ cao sóng có nghĩa (m) · tp: chu kỳ sóng (s) · hmax: độ cao sóng lớn nhất (m)
+      // vTP, dirTP: vận tốc (m/s) và hướng (độ) DÒNG CHẢY theo chú thích của trang · ac: ắc quy (V) · tamNhin: tầm nhìn xa (m)
       cb: { h: 10033, hs: 10034, tp: 10035, hmax: 10036, vTP: 10037, dirTP: 10038, ac: 10042, tamNhin: 10058 },
       laGio: [],
     },
@@ -58,7 +62,12 @@ const TRAM = [
 ];
 
 let cookieCache = ''; // cookie phiên dùng lại giữa các lần gọi (khi function còn "ấm")
-let ketQuaCache = { at: 0, data: null };
+const boNho = new Map(); // khóa -> { at, data }
+
+function docCache(khoa, ms) {
+  const c = boNho.get(khoa);
+  return c && Date.now() - c.at < ms ? c.data : null;
+}
 
 function gomCookie(res, jar) {
   const raws = typeof res.headers.getSetCookie === 'function'
@@ -126,43 +135,13 @@ async function dangNhap() {
   return jarToHeader(jar);
 }
 
-// Mở WebSocket, trả về mảng thiết bị của gói "hometb" đầu tiên; hết hạn/chưa đăng nhập -> reject.
-function layGoiHome(cookie) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(WS_URL, { headers: { Cookie: cookie, Origin: BASE, 'User-Agent': UA } });
-    let xong = false;
-    const ketThuc = (fn, v) => {
-      if (xong) return;
-      xong = true;
-      clearTimeout(timer);
-      try { ws.terminate(); } catch { /* bỏ qua */ }
-      fn(v);
-    };
-    const timer = setTimeout(() => ketThuc(reject, new Error('kttvtudong: hết thời gian chờ số liệu (có thể phiên đăng nhập đã hết hạn)')), WS_TIMEOUT_MS);
-    // Trình duyệt gửi "Online" rồi "Home"; không chắc máy chủ có gói báo "đã kết nối" nên gửi Home ngay
-    // khi có gói đầu tiên hoặc sau 400 ms (tùy cái nào tới trước).
-    let daGuiHome = false;
-    const guiHome = () => {
-      if (daGuiHome || ws.readyState !== WebSocket.OPEN) return;
-      daGuiHome = true;
-      ws.send(JSON.stringify({ Ctr: 'Home', Message: '', Times: 0 }));
-    };
-    ws.on('open', () => {
-      ws.send(JSON.stringify({ Ctr: 'Online', Message: `${BASE}/kttv` }));
-      setTimeout(guiHome, 400);
-    });
-    ws.on('message', (buf) => {
-      let m;
-      try { m = JSON.parse(buf.toString()); } catch { return; }
-      if (m.msg === 'hometb' && Array.isArray(m.data) && m.data.length && m.data[0] && Array.isArray(m.data[0].data)) {
-        ketThuc(resolve, m.data); // gói đầy đủ (các gói sau chỉ là cập nhật lẻ từng cảm biến)
-      } else {
-        guiHome();
-      }
-    });
-    ws.on('error', (e) => ketThuc(reject, e));
-    ws.on('close', () => ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu')));
-  });
+// Chạy `viec(cookie)`; nếu lỗi (phiên hết hạn...) thì đăng nhập lại và chạy thêm 1 lần.
+async function voiPhien(viec) {
+  if (cookieCache) {
+    try { return await viec(cookieCache); } catch { cookieCache = ''; }
+  }
+  cookieCache = await dangNhap();
+  return viec(cookieCache);
 }
 
 const soHoc = (v) => {
@@ -171,51 +150,131 @@ const soHoc = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
-// Ghép giá trị của 1 thiết bị theo bảng mã cảm biến; trả { giaTri, ts }.
-function ghepThietBi(goiTheoThietBi, cauHinh) {
-  const dsCb = goiTheoThietBi.get(cauHinh.thietBi) || [];
-  const theoSe = new Map(dsCb.map((c) => [String(c.se), c]));
-  const giaTri = {};
-  let ts = null;
-  for (const [khoa, se] of Object.entries(cauHinh.cb)) {
-    const c = theoSe.get(String(se));
-    let v = c ? soHoc(c.v) : null;
-    if (c && ts == null && c.ts) ts = Number(c.ts);
-    if (v != null && cauHinh.laGio.includes(khoa)) v = Math.round(v) * 1000; // giây UTC thật -> mili-giây
-    giaTri[khoa] = v;
-  }
-  return { giaTri, ts };
+// ---------------- Số liệu 10 phút qua WebSocket (LogDetail) ----------------
+// Trả về Map: mốc UTC thật (giây) -> { [mã cảm biến]: chuỗi giá trị }.
+function layLogDetail(cookie, sid, mocKetThuc) {
+  return new Promise((resolve, reject) => {
+    const rows = new Map();
+    const ws = new WebSocket(WS_DETAIL_URL, { headers: { Cookie: cookie, Origin: BASE, 'User-Agent': UA } });
+    let xong = false;
+    let chiSo = 0; // cửa sổ (8 giờ) đang chờ
+    let tYen = null;
+    let nhanDuoc = 0;
+    let daGui = false;
+    const ketThuc = (fn, v) => {
+      if (xong) return;
+      xong = true;
+      clearTimeout(tTong);
+      clearTimeout(tYen);
+      try { ws.terminate(); } catch { /* bỏ qua */ }
+      fn(v);
+    };
+    // Hết giờ chung: có số liệu thì trả phần đã nhận, chưa có gì thì báo lỗi.
+    const tTong = setTimeout(() => (rows.size
+      ? ketThuc(resolve, rows)
+      : ketThuc(reject, new Error('kttvtudong: hết thời gian chờ số liệu (có thể phiên đăng nhập đã hết hạn)'))), WS_TOTAL_MS);
+
+    const guiCuaSo = () => {
+      daGui = true;
+      ws.send(JSON.stringify({ Ctr: 'LogDetail', Message: sid, Times: mocKetThuc[chiSo] }));
+      clearTimeout(tYen);
+      tYen = setTimeout(xongCuaSo, 2500); // cửa sổ không có số liệu -> đừng chờ mãi
+    };
+    const xongCuaSo = () => {
+      chiSo++;
+      if (chiSo < mocKetThuc.length) guiCuaSo();
+      else ketThuc(resolve, rows);
+    };
+
+    ws.on('open', () => setTimeout(() => { if (!daGui && !xong) guiCuaSo(); }, 1000)); // phòng khi máy chủ không báo "connected"
+    ws.on('message', (buf) => {
+      let m;
+      try { m = JSON.parse(buf.toString()); } catch { return; }
+      if (m.msg === 'connected') {
+        if (!daGui) guiCuaSo();
+      } else if (m.msg === 'logdetail' && Array.isArray(m.data)) {
+        nhanDuoc++;
+        for (const d of m.data) {
+          for (const c of (d && d.data) || []) {
+            if (c.v == null || c.v === '' || !(parseFloat(c.v) > -9999)) continue; // -9999 = không có số liệu
+            const slot = parseInt(c.ts, 10) - 7 * 3600;
+            let r = rows.get(slot);
+            if (!r) { r = {}; rows.set(slot, r); }
+            r[String(c.se)] = String(c.v);
+          }
+        }
+        clearTimeout(tYen);
+        tYen = setTimeout(xongCuaSo, 700); // im lặng 0,7 giây = cửa sổ này đã nhận đủ
+      }
+    });
+    ws.on('error', (e) => ketThuc(reject, e));
+    ws.on('close', () => (rows.size || nhanDuoc ? ketThuc(resolve, rows) : ketThuc(reject, new Error('kttvtudong: kết nối bị đóng trước khi có số liệu'))));
+  });
 }
 
-function dungKetQua(goi) {
-  const theoThietBi = new Map(goi.map((d) => [String(d.id), d.data || []]));
+async function layBang(soCuaSo) {
+  const khoa = `bang|${soCuaSo}`;
+  const c = docCache(khoa, CACHE_MS);
+  if (c) return c;
+  const sid = TRAM[0].sid;
+  const bayGio = Math.floor(Date.now() / 1000 / 600) * 600; // mốc 10 phút hiện tại, như biến `localtime` của trang
+  const moc = Array.from({ length: soCuaSo }, (_, k) => bayGio - k * WINDOW_SEC);
+  const rows = await voiPhien((cookie) => layLogDetail(cookie, sid, moc));
+  boNho.set(khoa, { at: Date.now(), data: rows });
+  return rows;
+}
+
+// Đổi Map(mốc -> {mã cảm biến: chuỗi}) thành hàng đặt tên: { t (ms UTC thật), ff, dd, ..., h, hs, ... }.
+function hangBang(rows, tram) {
+  const cau = [...Object.entries(tram.gio.cb).map(([k, se]) => [k, se, tram.gio.laGio.includes(k)]),
+    ...Object.entries(tram.haiVan.cb).map(([k, se]) => [k, se, tram.haiVan.laGio.includes(k)])];
+  const out = [];
+  for (const [slot, r] of rows) {
+    const h = { t: slot * 1000 };
+    let co = false;
+    for (const [khoa, se, laMoc] of cau) {
+      let v = soHoc(r[String(se)]);
+      if (v != null && laMoc) v = Math.round(v) * 1000; // mốc thời gian: giây UTC thật -> mili-giây
+      h[khoa] = v;
+      if (v != null) co = true;
+    }
+    if (co) out.push(h);
+  }
+  return out.sort((a, b) => b.t - a.t); // mới nhất trước
+}
+
+// Giá trị MỚI NHẤT của từng cảm biến (sóng 30 phút/số liệu nên không phải mốc nào cũng có).
+async function layTatCa() {
+  const khoa = 'tatca';
+  const c = docCache(khoa, CACHE_MS);
+  if (c) return c;
+  const rows = await layBang(1);
   const out = [];
   for (const t of TRAM) {
-    const g = ghepThietBi(theoThietBi, t.gio);
-    const h = ghepThietBi(theoThietBi, t.haiVan);
-    const ts = g.ts ?? h.ts;
-    const coSo = Object.values(g.giaTri).concat(Object.values(h.giaTri)).some((v) => v != null);
-    if (!coSo) continue; // thiết bị không trả số liệu -> ẩn trạm (như các trạm khác)
+    const hang = hangBang(rows, t); // mới nhất trước
+    if (!hang.length) continue; // thiết bị không trả số liệu -> ẩn trạm (như các trạm khác)
+    const moiNhat = (khoaCb) => { for (const h of hang) if (h[khoaCb] != null) return h[khoaCb]; return null; };
+    const lay = (cb) => Object.fromEntries(Object.keys(cb).map((k) => [k, moiNhat(k)]));
+    const hangGio = hang.find((h) => h.ff != null) || hang[0];
     out.push({
       id: t.id,
       name: t.name,
       fullName: t.fullName,
       viTri: t.viTri,
       coords: { lat: t.lat, lng: t.lng },
-      t: ts != null ? (ts - 7 * 3600) * 1000 : null, // mili-giây UTC thật của mốc số liệu
-      gio: g.giaTri,
-      haiVan: h.giaTri,
+      t: hangGio.t, // mili-giây UTC thật của mốc số liệu gió mới nhất
+      gio: lay(t.gio.cb),
+      haiVan: lay(t.haiVan.cb),
     });
   }
+  boNho.set(khoa, { at: Date.now(), data: out });
   return out;
 }
 
-// ---- Lịch sử gió: các yêu cầu biểu đồ của trang (POST, cần cookie đăng nhập) ----
-const HOUR_CHO_PHEP = [6, 12, 24];
-const baoCaoCache = new Map(); // `${loai}|${hour}` -> { at, data }
+// ---------------- Biểu đồ: các yêu cầu POST của trang (cần cookie đăng nhập) ----------------
 const BAO_CAO_CACHE_MS = 3 * 60 * 1000;
 
-async function postBaoCao(loai, hour, cookie) {
+async function postBaoCao(loai, hour, sdid, cookie) {
   const res = await fetch(`${BASE}/kttv/ajax/report/${loai}?hour=${hour}`, {
     method: 'POST',
     redirect: 'manual',
@@ -227,33 +286,23 @@ async function postBaoCao(loai, hour, cookie) {
       'x-requested-with': 'XMLHttpRequest',
       'user-agent': UA,
     },
-    body: new URLSearchParams({ sdid: TRAM[0].gio.thietBi }).toString(),
+    body: new URLSearchParams({ sdid }).toString(),
     signal: AbortSignal.timeout(10000),
   });
   if (res.status !== 200) throw new Error(`HTTP ${res.status}`); // 302 về trang đăng nhập = phiên hết hạn
   return res.text();
 }
 
-// Gọi 1 báo cáo; nếu phản hồi không đúng dạng (phiên hết hạn) thì đăng nhập lại, thử thêm 1 lần.
-async function layBaoCao(loai, hour, doc) {
-  const khoa = `${loai}|${hour}`;
-  const c = baoCaoCache.get(khoa);
-  if (c && Date.now() - c.at < BAO_CAO_CACHE_MS) return c.data;
-  const thu = async () => doc(await postBaoCao(loai, hour, cookieCache));
-  let data;
-  try {
-    if (!cookieCache) throw new Error('chưa có phiên');
-    data = await thu();
-  } catch {
-    cookieCache = await dangNhap();
-    data = await thu();
-  }
-  baoCaoCache.set(khoa, { at: Date.now(), data });
+async function layBaoCao(loai, hour, sdid, doc) {
+  const khoa = `${loai}|${sdid}|${hour}`;
+  const c = docCache(khoa, BAO_CAO_CACHE_MS);
+  if (c) return c;
+  const data = await voiPhien(async (cookie) => doc(await postBaoCao(loai, hour, sdid, cookie)));
+  boNho.set(khoa, { at: Date.now(), data });
   return data;
 }
 
 // tocdogio: {"err":0,...,"data":[{"name":"Tốc độ gió","l":[ms...],"data":[[tốc độ, hướng],...]}]}
-// `l` là giờ VN ghi như UTC (mili-giây) -> trừ 7 giờ ra mốc UTC thật.
 function docTocDoGio(text) {
   const j = JSON.parse(text);
   const g = j && j.data && j.data[0];
@@ -265,6 +314,14 @@ function docTocDoGio(text) {
     points.push({ t: Number(g.l[i]) - 7 * 3600 * 1000, v: soHoc(d[0]), d: soHoc(d[1]) });
   }
   return points;
+}
+
+// mucnuochaivan: {"err":0,...,"data":[{"name":"Mực nước","l":null,"data":[[ms, cm],...]}]}
+function docMucNuoc(text) {
+  const j = JSON.parse(text);
+  const g = j && j.data && j.data[0];
+  if (!g || !Array.isArray(g.data)) throw new Error('mucnuochaivan: dữ liệu không đúng dạng');
+  return g.data.filter((p) => Array.isArray(p)).map((p) => ({ t: Number(p[0]) - 7 * 3600 * 1000, v: soHoc(p[1]) }));
 }
 
 // huonggio: CSV  "Category","< 0.5 m/s","0.5-2 m/s",...  rồi các hàng "N",0,0,44.44,... (% theo cấp tốc độ)
@@ -280,29 +337,20 @@ function docHoaGio(text) {
   return { bins, rows };
 }
 
-async function xuLyBaoCao(loai, hourTho) {
+async function xuLyLoai(loai, hourTho) {
   let hour = parseInt(hourTho, 10);
-  if (!HOUR_CHO_PHEP.includes(hour)) hour = 24;
-  if (loai === 'gio') return { hour, points: await layBaoCao('tocdogio', hour, docTocDoGio) };
-  return { hour, ...(await layBaoCao('huonggio', hour, docHoaGio)) };
+  if (!GIO_CHO_PHEP.includes(hour)) hour = 24;
+  const tram = TRAM[0];
+  if (loai === 'gio') return { hour, points: await layBaoCao('tocdogio', hour, tram.gio.thietBi, docTocDoGio) };
+  if (loai === 'hoagio') return { hour, ...(await layBaoCao('huonggio', hour, tram.gio.thietBi, docHoaGio)) };
+  if (loai === 'mucnuoc') return { hour, points: await layBaoCao('mucnuochaivan', hour, tram.haiVan.thietBi, docMucNuoc) };
+  // loai === 'bang': mỗi lần LogDetail là 8 giờ -> 6 giờ: 1 lần, 12 giờ: 2 lần, 24 giờ: 3 lần
+  const rows = await layBang(Math.ceil(hour / 8));
+  const tu = Date.now() - hour * 3600 * 1000;
+  return { hour, rows: hangBang(rows, tram).filter((h) => h.t >= tu) };
 }
 
-async function layTatCa() {
-  if (ketQuaCache.data && Date.now() - ketQuaCache.at < CACHE_MS) return ketQuaCache.data;
-  let goi;
-  if (cookieCache) {
-    try { goi = await layGoiHome(cookieCache); } catch { cookieCache = ''; } // cookie cũ hết hạn -> đăng nhập lại
-  }
-  if (!goi) {
-    cookieCache = await dangNhap();
-    goi = await layGoiHome(cookieCache);
-  }
-  const data = dungKetQua(goi);
-  ketQuaCache = { at: Date.now(), data };
-  return data;
-}
-
-const rep = (status, body, cache) => new Response(JSON.stringify(body), {
+const phanHoi = (status, body, cache) => new Response(JSON.stringify(body), {
   status,
   headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': cache },
 });
@@ -311,10 +359,10 @@ export default async (req) => {
   try {
     const q = req && req.url ? new URL(req.url).searchParams : new URLSearchParams();
     const loai = q.get('loai');
-    if (loai === 'gio' || loai === 'hoagio') return rep(200, await xuLyBaoCao(loai, q.get('hour')), 'public, max-age=180');
-    return rep(200, await layTatCa(), 'public, max-age=120');
+    if (['bang', 'gio', 'hoagio', 'mucnuoc'].includes(loai)) return phanHoi(200, await xuLyLoai(loai, q.get('hour')), 'public, max-age=180');
+    return phanHoi(200, await layTatCa(), 'public, max-age=120');
   } catch (e) {
     console.error('[kttvtudong] Lỗi:', e.message);
-    return rep(502, { error: e.message }, 'no-store');
+    return phanHoi(502, { error: e.message }, 'no-store');
   }
 };
