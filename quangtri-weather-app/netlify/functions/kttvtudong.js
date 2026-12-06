@@ -32,7 +32,8 @@ const BASE = (process.env.KTTVTUDONG_BASE || 'https://kttvtudong.com').replace(/
 const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';
 const CACHE_MS = 2 * 60 * 1000; // kết quả giữ 2 phút — nhiều người xem cũng chỉ gọi nguồn 1 lần/2 phút
-const WS_TOTAL_MS = 7000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây, còn chừa thời gian đăng nhập)
+const WS_TOTAL_MS = 7500; // tối đa cho riêng lượt mở WebSocket
+const HAN_CHOT_MS = 9200; // tổng thời gian tối đa của một lần lấy số liệu (đăng nhập + mở trang + WebSocket); Netlify cắt hàm ở ~10 giây
 const WINDOW_SEC = 48 * 600; // mỗi lần LogDetail cho 48 mốc x 10 phút = 8 giờ
 const GIO_CHO_PHEP = [6, 12, 24];
 
@@ -159,7 +160,7 @@ const soHoc = (v) => {
 const IM_LANG_MS = 2000;
 const CHO_GOI_DAU_MS = 4000;
 
-function layLogDetail(cookie, sid, mocKetThuc) {
+function layLogDetail(cookie, sid, mocKetThuc, tongMs = WS_TOTAL_MS) {
   return new Promise((resolve, reject) => {
     const rows = new Map();
     const t0 = Date.now();
@@ -188,14 +189,14 @@ function layLogDetail(cookie, sid, mocKetThuc) {
     // Hết giờ chung: có số liệu thì trả phần đã nhận, chưa có gì thì báo lỗi.
     const tTong = setTimeout(() => (rows.size
       ? ketThuc(resolve, ketQua())
-      : ketThuc(reject, new Error('kttvtudong: hết thời gian chờ số liệu (có thể phiên đăng nhập đã hết hạn)'))), WS_TOTAL_MS);
+      : ketThuc(reject, new Error('kttvtudong: hết thời gian chờ số liệu (máy chủ chưa trả lời kịp, hoặc phiên đăng nhập đã hết hạn)'))), tongMs);
 
     const guiGiaiDoan = () => {
       daGui = true;
       const ds = giaiDoan === 0 ? [mocKetThuc[0]] : mocKetThuc.slice(1);
       for (const T of ds) ws.send(JSON.stringify({ Ctr: 'LogDetail', Message: sid, Times: T }));
       clearTimeout(tYen);
-      tYen = setTimeout(xongGiaiDoan, CHO_GOI_DAU_MS); // giai đoạn không có số liệu -> đừng chờ mãi
+      tYen = setTimeout(xongGiaiDoan, giaiDoan === 0 ? tongMs : CHO_GOI_DAU_MS); // gói đầu có thể tới chậm: chờ hết ngân sách; giai đoạn 2 không có số liệu thì đừng chờ mãi
     };
     const xongGiaiDoan = () => {
       giaiDoan++;
@@ -265,15 +266,24 @@ async function layBang(soCuaSo) {
   const c = docCache(khoa, CACHE_MS);
   if (c) return c;
   const sid = TRAM[0].sid;
+  const tBatDau = Date.now();
   const kq = await voiPhien(async (cookie) => {
     const trang = await layTrang(cookie, sid);
     // Mốc trên: lấy `localtime` do máy chủ ghi trong trang; không có thì làm tròn LÊN 10 phút từ đồng hồ.
     const mocTren = trang.localtime || Math.ceil(Date.now() / 1000 / 600) * 600;
     const moc = Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
-    const r = await layLogDetail(cookie, sid, moc);
+    const conLai = Math.max(3000, Math.min(WS_TOTAL_MS, HAN_CHOT_MS - (Date.now() - tBatDau)));
+    const r = await layLogDetail(cookie, sid, moc, conLai);
     r.stat.trang = trang;
     return r;
   });
+  if (kq.rows.size === 0) {
+    // Máy chủ không trả dòng số liệu nào: đừng cho lọt xuống làm "trạm biến mất" — dùng lại lần lấy tốt gần nhất, không có thì báo lỗi rõ.
+    cookieCache = ''; // lần sau đăng nhập lại phiên mới
+    const cu = boNho.get(khoa);
+    if (cu && cu.data.rows.size) return cu.data;
+    throw new Error(`kttvtudong: máy chủ không trả số liệu nhật ký (trang: ${JSON.stringify(kq.stat.trang)}, gói: ${kq.stat.msgs}/${kq.stat.demo || 0}, ${kq.stat.ms} ms)`);
+  }
   // Nếu số liệu vẫn quá cũ so với giờ hiện tại: bỏ phiên đang dùng, lần gọi kế tiếp sẽ đăng nhập lại phiên mới.
   if (kq.stat.mocMoiNhat && Date.now() - kq.stat.mocMoiNhat > CU_PHUT_LAM_MOI_PHIEN * 60000) cookieCache = '';
   boNho.set(khoa, { at: Date.now(), data: kq });
