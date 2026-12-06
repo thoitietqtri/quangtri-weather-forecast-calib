@@ -32,7 +32,7 @@ const BASE = (process.env.KTTVTUDONG_BASE || 'https://kttvtudong.com').replace(/
 const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';
 const CACHE_MS = 2 * 60 * 1000; // kết quả giữ 2 phút — nhiều người xem cũng chỉ gọi nguồn 1 lần/2 phút
-const WS_TOTAL_MS = 8000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây, còn chừa thời gian đăng nhập)
+const WS_TOTAL_MS = 7000; // tối đa cho cả lượt mở WebSocket (Netlify cho hàm ~10 giây, còn chừa thời gian đăng nhập)
 const WINDOW_SEC = 48 * 600; // mỗi lần LogDetail cho 48 mốc x 10 phút = 8 giờ
 const GIO_CHO_PHEP = [6, 12, 24];
 
@@ -237,15 +237,45 @@ function layLogDetail(cookie, sid, mocKetThuc) {
   });
 }
 
+// Mở trang chi tiết trạm bằng HTTP như trình duyệt rồi mới mở WebSocket: máy chủ kttvtudong chỉ nạp số liệu mới nhất cho phiên
+// khi phiên "xem trang" (nếu bỏ bước này, LogDetail của phiên đã đăng nhập đứng yên ở số liệu lúc đăng nhập).
+// Trang cũng có sẵn `var localtime = ...` (mốc thời gian của máy chủ) — dùng đúng mốc đó làm `Times`.
+async function layTrang(cookie, sid) {
+  const t0 = Date.now();
+  let res;
+  try {
+    res = await fetch(`${BASE}/kttv/detail.m/view?sid=${sid}`, {
+      redirect: 'manual',
+      headers: { cookie, 'user-agent': UA, referer: `${BASE}/kttv` },
+      signal: AbortSignal.timeout(3500),
+    });
+  } catch {
+    return { localtime: null, status: 0, ms: Date.now() - t0 }; // quá giờ/lỗi mạng: vẫn đi tiếp bằng mốc tính từ đồng hồ
+  }
+  if (res.status >= 300 && res.status < 400) throw new Error('kttvtudong: phiên hết hạn (trang chi tiết chuyển hướng về đăng nhập)');
+  const html = res.ok ? await res.text().catch(() => '') : '';
+  const m = /var\s+localtime\s*=\s*(\d+)/.exec(html);
+  return { localtime: m ? parseInt(m[1], 10) : null, status: res.status, ms: Date.now() - t0 };
+}
+
+const CU_PHUT_LAM_MOI_PHIEN = 45; // số liệu mới nhất cũ hơn ngần này phút -> lần gọi sau đăng nhập lại phiên mới
+
 async function layBang(soCuaSo) {
   const khoa = `bang|${soCuaSo}`;
   const c = docCache(khoa, CACHE_MS);
   if (c) return c;
   const sid = TRAM[0].sid;
-  // Mốc 10 phút làm tròn LÊN như biến `localtime` của trang (trang tải lúc 09:53 thì localtime = 10:00).
-  const mocTren = Math.ceil(Date.now() / 1000 / 600) * 600;
-  const moc = Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
-  const kq = await voiPhien((cookie) => layLogDetail(cookie, sid, moc));
+  const kq = await voiPhien(async (cookie) => {
+    const trang = await layTrang(cookie, sid);
+    // Mốc trên: lấy `localtime` do máy chủ ghi trong trang; không có thì làm tròn LÊN 10 phút từ đồng hồ.
+    const mocTren = trang.localtime || Math.ceil(Date.now() / 1000 / 600) * 600;
+    const moc = Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
+    const r = await layLogDetail(cookie, sid, moc);
+    r.stat.trang = trang;
+    return r;
+  });
+  // Nếu số liệu vẫn quá cũ so với giờ hiện tại: bỏ phiên đang dùng, lần gọi kế tiếp sẽ đăng nhập lại phiên mới.
+  if (kq.stat.mocMoiNhat && Date.now() - kq.stat.mocMoiNhat > CU_PHUT_LAM_MOI_PHIEN * 60000) cookieCache = '';
   boNho.set(khoa, { at: Date.now(), data: kq });
   return kq;
 }
