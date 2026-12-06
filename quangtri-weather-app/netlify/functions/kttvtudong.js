@@ -27,6 +27,8 @@
 //   ?loai=mucnuoc&hour=24 mực nước biển 30 phút: { hour, points:[{ t, v (cm) }] }
 
 import WebSocket from 'ws';
+import XLSX from 'xlsx';
+import { getStore } from '@netlify/blobs';
 
 const BASE = (process.env.KTTVTUDONG_BASE || 'https://kttvtudong.com').replace(/\/+$/, '');
 const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
@@ -244,6 +246,59 @@ function layLogDetail(cookie, sid, mocKetThuc, tongMs = WS_TOTAL_MS) {
   });
 }
 
+// ---------------- Số liệu 10 phút qua tệp Excel (nút "Export" của trang chi tiết) ----------------
+// Trang có nút Export: POST /kttvtudong?v=excel1day&sid=<sid> với ô ngày `fd`, `td` (yyyy-mm-dd) -> tệp .xlsx, mỗi hàng 10 phút,
+// cột 1 = thời gian (số ngày kiểu Excel, GIỜ VIỆT NAM), cột 2–17 = 16 cảm biến theo đúng thứ tự gio.cb rồi haiVan.cb.
+// Đây là yêu cầu HTTP thường (đo thực tế ~0,5–1,7 giây cho 1–2 ngày), có đủ gió, sóng, dòng chảy, tầm nhìn xa — nhanh và ổn định hơn WebSocket.
+const serialSangGiay = (v) => Math.round((v - 25569) * 86400 - 7 * 3600); // số ngày Excel (giờ VN) -> giây UTC thật
+
+async function layExcel(cookie, soCuaSo, msToiDa) {
+  const t0 = Date.now();
+  const tram = TRAM[0];
+  const bayGio = Date.now() + 7 * 3600 * 1000; // "đồng hồ" giờ VN
+  const ngay = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const fd = ngay(bayGio - soCuaSo * 8 * 3600 * 1000);
+  const td = ngay(bayGio);
+  const res = await fetch(`${BASE}/kttvtudong?v=excel1day&sid=${tram.sid}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', 'user-agent': UA, origin: BASE, referer: `${BASE}/kttv/detail.m/view?sid=${tram.sid}` },
+    body: new URLSearchParams({ fd, td }).toString(),
+    signal: AbortSignal.timeout(msToiDa),
+  });
+  if (res.status >= 300 && res.status < 400) throw new Error('kttvtudong: phiên hết hạn (xuất Excel chuyển hướng về đăng nhập)');
+  if (!res.ok) throw new Error(`kttvtudong: xuất Excel HTTP ${res.status}`);
+  const kieu = res.headers.get('content-type') || '';
+  if (!/spreadsheet|excel|octet-stream/i.test(kieu)) throw new Error('kttvtudong: phiên hết hạn (xuất Excel trả về trang web, không phải tệp)');
+  const buf = Buffer.from(await res.arrayBuffer());
+  const wb = XLSX.read(buf, { type: 'buffer' });
+  const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null });
+  const cot = [...Object.values(tram.gio.cb), ...Object.values(tram.haiVan.cb)]; // mã cảm biến theo thứ tự cột 2..17
+  const laMoc = new Set([...tram.gio.laGio.map((k) => tram.gio.cb[k]), ...tram.haiVan.laGio.map((k) => tram.haiVan.cb[k])]);
+  if (aoa.length < 2 || String(aoa[0][1] || '').trim().toLowerCase() !== 'ff' || aoa[0].length < cot.length + 1) {
+    throw new Error('kttvtudong: tệp Excel không đúng dạng (cột khác dự kiến)');
+  }
+  const rows = new Map();
+  for (const hang of aoa.slice(1)) {
+    const tg = Number(hang[0]);
+    if (!Number.isFinite(tg)) continue;
+    const slot = Math.round(serialSangGiay(tg) / 600) * 600;
+    const r = {};
+    cot.forEach((se, i) => {
+      const v = hang[i + 1];
+      if (v == null || v === '' || !(parseFloat(v) > -9999)) return;
+      r[String(se)] = laMoc.has(se) ? String(serialSangGiay(Number(v))) : String(v); // cột mốc thời gian: về giây UTC thật như gói WebSocket
+    });
+    if (Object.keys(r).length) rows.set(slot, r);
+  }
+  const ks = [...rows.keys()];
+  const ms = Date.now() - t0;
+  return {
+    rows,
+    stat: { nguon: 'excel', times: [], msgs: 0, tin: [], ms, bytes: buf.length, ngay: [fd, td], soMoc: ks.length, mocCuNhat: ks.length ? Math.min(...ks) * 1000 : null, mocMoiNhat: ks.length ? Math.max(...ks) * 1000 : null },
+  };
+}
+
 // Mở trang chi tiết trạm bằng HTTP như trình duyệt rồi mới mở WebSocket: máy chủ kttvtudong chỉ nạp số liệu mới nhất cho phiên
 // khi phiên "xem trang" (nếu bỏ bước này, LogDetail của phiên đã đăng nhập đứng yên ở số liệu lúc đăng nhập).
 // Trang cũng có sẵn `var localtime = ...` (mốc thời gian của máy chủ) — dùng đúng mốc đó làm `Times`.
@@ -271,9 +326,11 @@ async function layTrang(cookie, sid) {
 
 const CU_PHUT_LAM_MOI_PHIEN = 45; // số liệu mới nhất cũ hơn ngần này phút -> lần gọi sau đăng nhập lại phiên mới
 
-async function layBang(soCuaSo) {
+async function layBang(soCuaSo, ngan = {}) {
+  const wsMs = ngan.wsMs || WS_TOTAL_MS; // ngân sách riêng của một lượt WebSocket (hàm chạy theo lịch được 30 giây nên cho dài hơn)
+  const chotMs = ngan.chotMs || HAN_CHOT_MS;
   const khoa = `bang|${soCuaSo}`;
-  const c = docCache(khoa, CACHE_MS);
+  const c = ngan.boCache ? null : docCache(khoa, CACHE_MS);
   if (c) return c;
   const sid = TRAM[0].sid;
   const tBatDau = Date.now();
@@ -282,6 +339,16 @@ async function layBang(soCuaSo) {
   nhatKyCuoi = { khoa, luc: new Date().toISOString(), nhatKy };
   const kq = await voiPhien(async (cookie) => {
     ghi('có phiên');
+    // Nguồn chính: tệp Excel (HTTP, nhanh). Lỗi/trống thì dùng WebSocket như cũ; riêng "phiên hết hạn" ném lên để đăng nhập lại.
+    try {
+      const rx = await layExcel(cookie, soCuaSo, Math.max(2500, Math.min(5000, chotMs - (Date.now() - tBatDau))));
+      ghi(`excel xong: ${rx.stat.soMoc} mốc, ${rx.stat.ms} ms, ${rx.stat.bytes} byte`);
+      if (rx.rows.size) return rx;
+      ghi('excel không có hàng số liệu nào');
+    } catch (e) {
+      ghi(`excel lỗi: ${e && e.message}`);
+      if (e && /phiên hết hạn/.test(e.message)) throw e;
+    }
     const mocDongHo = Math.ceil(Date.now() / 1000 / 600) * 600;
     const lapMoc = (mocTren) => Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
     const tomTat = (r) => ({ soMoc: r.stat.soMoc, moiNhat: r.stat.mocMoiNhat, msgs: r.stat.msgs, demo: r.stat.demo || 0, ms: r.stat.ms });
@@ -289,13 +356,13 @@ async function layBang(soCuaSo) {
     const cachA = async () => {
       const trang = await layTrang(cookie, sid);
       ghi(`trang ${trang.status} localtime=${trang.localtime} doiCookie=${!!trang.doiCookie}`);
-      const conLai = Math.max(3000, Math.min(WS_TOTAL_MS, HAN_CHOT_MS - (Date.now() - tBatDau)));
+      const conLai = Math.max(3000, Math.min(wsMs, chotMs - (Date.now() - tBatDau)));
       const r = await layLogDetail(trang.cookie, sid, lapMoc(trang.localtime || mocDongHo), conLai);
       r.stat.trang = { localtime: trang.localtime, status: trang.status, ms: trang.ms, doiCookie: !!trang.doiCookie };
       return r;
     };
     // Cách B: mở WebSocket ngay (cách của các bản đầu).
-    const cachB = () => layLogDetail(cookie, sid, lapMoc(mocDongHo), WS_TOTAL_MS);
+    const cachB = () => layLogDetail(cookie, sid, lapMoc(mocDongHo), wsMs);
     // Chạy song song; khi một cách đã có số liệu thì chỉ chờ cách kia thêm tối đa 2,5 giây (khỏi kéo dài khi một cách bị im lặng).
     const kqCach = {};
     await new Promise((xong) => {
@@ -360,12 +427,78 @@ function hangBang(rows, tram) {
   return out.sort((a, b) => b.t - a.t); // mới nhất trước
 }
 
+// ---------------- Kho Blobs: bản sao dự phòng do hàm chạy theo lịch (kttv-thu-thap.mjs) cất mỗi 10 phút ----------------
+// App lấy số liệu trực tiếp trước (tệp Excel của trang, ~0,5–2 giây). Nếu trực tiếp lỗi hoặc quá 6,5 giây (máy chủ kttvtudong
+// chậm/im lặng) thì dùng bản trong kho: trạm vẫn hiện, popup tự cảnh báo khi số liệu cũ. Hàm lịch được 30 giây nên chịu chờ lâu hơn.
+const KHO_TEN = 'kttvtudong';
+const KHO_KHOA = 'nhat-ky-10-phut';
+const KHO_GIU_GIO = 26; // giữ số liệu bao lâu trong kho (đủ cho bảng 24 giờ)
+
+const moKho = () => globalThis.__KTTV_KHO__ || getStore({ name: KHO_TEN, consistency: 'strong' }); // __KTTV_KHO__ chỉ dùng khi thử nghiệm
+
+async function docKho() {
+  try {
+    const d = await moKho().get(KHO_KHOA, { type: 'json' });
+    return d && Array.isArray(d.rows) && d.rows.length ? d : null;
+  } catch { return null; } // ngoài môi trường Netlify, hoặc Blobs lỗi -> coi như kho trống
+}
+
+// Gộp số liệu mới vào kho (mốc mới ghi đè mốc cũ, giữ KHO_GIU_GIO giờ gần nhất). Trả { soMoc, cuNhat (giây) }.
+async function ghiKho(rowsMoi, stat) {
+  const cu = await docKho();
+  const m = new Map(cu ? cu.rows : []);
+  for (const [slot, r] of rowsMoi) m.set(slot, { ...(m.get(slot) || {}), ...r });
+  const tu = Math.floor(Date.now() / 1000) - KHO_GIU_GIO * 3600;
+  const rows = [...m.entries()].filter(([slot]) => slot >= tu).sort((a, b) => a[0] - b[0]);
+  await moKho().setJSON(KHO_KHOA, { capNhat: Date.now(), rows, stat });
+  return { soMoc: rows.length, cuNhat: rows.length ? rows[0][0] : null };
+}
+
+// Đổi bản trong kho về dạng { rows: Map, stat } như layBang, chỉ lấy `soCuaSo` cửa sổ 8 giờ tính từ mốc mới nhất.
+function tuKho(d, soCuaSo) {
+  const moiNhat = d.rows[d.rows.length - 1][0];
+  const rows = new Map(d.rows.filter(([slot]) => slot >= moiNhat - soCuaSo * WINDOW_SEC));
+  return { rows, stat: { ...(d.stat || {}), nguon: 'kho', capNhat: d.capNhat, soMoc: rows.size, mocMoiNhat: moiNhat * 1000 } };
+}
+
+// Lấy trực tiếp (tối đa 6,5 giây); lỗi/quá giờ thì quay về bản trong kho (nếu có), không có thì báo lỗi gốc.
+async function layBangUuTien(soCuaSo) {
+  try { return await Promise.race([layBang(soCuaSo), quaGio(6500)]); } catch (e) {
+    const d = await docKho();
+    if (d) return tuKho(d, soCuaSo);
+    throw e;
+  }
+}
+
+// Việc của hàm chạy theo lịch (kttv-thu-thap.mjs): lấy số liệu với ngân sách dài (tối đa ~27 giây) và cất vào kho.
+// Bước 1: cửa sổ mới nhất (8 giờ) — lưu ngay. Bước 2 (chỉ khi kho chưa đủ 24 giờ và còn thời gian): xin thêm các cửa sổ cũ.
+export async function thuThap() {
+  const t0 = Date.now();
+  const tom = { luc: new Date(t0).toISOString(), buoc: [] };
+  const k1 = await layBang(1, { wsMs: 13000, chotMs: 14000, boCache: true });
+  let kho = await ghiKho(k1.rows, k1.stat);
+  tom.buoc.push({ b: 1, ms: Date.now() - t0, moiNhat: k1.stat.mocMoiNhat, goi: `${k1.stat.msgs}/${k1.stat.demo || 0}`, so: k1.stat.so && k1.stat.so.chon });
+  const conLai = 27000 - (Date.now() - t0);
+  const thieu = kho.cuNhat == null || kho.cuNhat > Math.floor(Date.now() / 1000) - 23 * 3600;
+  if (thieu && conLai > 7000) {
+    try {
+      const k3 = await layBang(3, { wsMs: Math.min(14000, conLai - 3000), chotMs: conLai - 2500, boCache: true });
+      kho = await ghiKho(k3.rows, k3.stat);
+      tom.buoc.push({ b: 3, ms: Date.now() - t0, moiNhat: k3.stat.mocMoiNhat, goi: `${k3.stat.msgs}/${k3.stat.demo || 0}` });
+    } catch (e) {
+      tom.buoc.push({ b: 3, ms: Date.now() - t0, loi: e && e.message });
+    }
+  }
+  tom.kho = kho;
+  return tom;
+}
+
 // Giá trị MỚI NHẤT của từng cảm biến (sóng 30 phút/số liệu nên không phải mốc nào cũng có).
 async function layTatCa() {
   const khoa = 'tatca';
   const c = docCache(khoa, CACHE_MS);
   if (c) return c;
-  const { rows, stat } = await layBang(1);
+  const { rows, stat } = await layBangUuTien(1);
   const out = [];
   for (const t of TRAM) {
     const hang = hangBang(rows, t); // mới nhất trước
@@ -467,7 +600,7 @@ async function xuLyLoai(loai, hourTho) {
   // Song song: lần xin nhiều cửa sổ (12/24 giờ) và lần xin cửa sổ mới nhất (thường đã có sẵn trong bộ nhớ đệm từ popup)
   // để nếu lần nhiều cửa sổ hụt/quá giờ thì vẫn còn số liệu gần nhất để hiển thị.
   const n = Math.ceil(hour / 8);
-  const [kqN, kq1] = await Promise.allSettled([layBang(n), n > 1 ? layBang(1) : Promise.resolve(null)]);
+  const [kqN, kq1] = await Promise.allSettled([layBangUuTien(n), n > 1 ? layBangUuTien(1) : Promise.resolve(null)]);
   const a = kqN.status === 'fulfilled' ? kqN.value : null;
   const b = kq1.status === 'fulfilled' ? kq1.value : null;
   if (!a && !b) throw kqN.reason;
