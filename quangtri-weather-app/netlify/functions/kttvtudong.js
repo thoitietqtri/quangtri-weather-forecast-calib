@@ -33,7 +33,7 @@ const WS_DETAIL_URL = `${BASE.replace(/^http/i, 'ws')}/kttvtudong?view=detail`;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36';
 const CACHE_MS = 2 * 60 * 1000; // kết quả giữ 2 phút — nhiều người xem cũng chỉ gọi nguồn 1 lần/2 phút
 const WS_TOTAL_MS = 7500; // tối đa cho riêng lượt mở WebSocket
-const HAN_CHOT_MS = 9200; // tổng thời gian tối đa của một lần lấy số liệu (đăng nhập + mở trang + WebSocket); Netlify cắt hàm ở ~10 giây
+const HAN_CHOT_MS = 8600; // ngân sách của một lần lấy số liệu (đăng nhập + mở trang + WebSocket); hàm tự cắt ở HAN_CHOT_MS + 0,4 giây, Netlify cắt ở ~10 giây
 const WINDOW_SEC = 48 * 600; // mỗi lần LogDetail cho 48 mốc x 10 phút = 8 giờ
 const GIO_CHO_PHEP = [6, 12, 24];
 
@@ -63,6 +63,7 @@ const TRAM = [
   },
 ];
 
+let nhatKyCuoi = null; // nhật ký (mốc thời gian từng bước) của lần lấy số liệu gần nhất, kèm vào thông báo lỗi để dò
 let cookieCache = ''; // cookie phiên dùng lại giữa các lần gọi (khi function còn "ấm")
 const boNho = new Map(); // khóa -> { at, data }
 
@@ -139,8 +140,13 @@ async function dangNhap() {
 
 // Chạy `viec(cookie)`; nếu lỗi (phiên hết hạn...) thì đăng nhập lại và chạy thêm 1 lần.
 async function voiPhien(viec) {
+  const t0 = Date.now();
   if (cookieCache) {
-    try { return await viec(cookieCache); } catch { cookieCache = ''; }
+    try { return await viec(cookieCache); } catch (e) {
+      cookieCache = '';
+      // Lần đầu đã chạy quá lâu (máy chủ im lặng) thì không còn giờ để đăng nhập lại và chạy thêm lượt nữa: Netlify cắt hàm ở ~10 giây.
+      if (Date.now() - t0 > 3500) throw e;
+    }
   }
   cookieCache = await dangNhap();
   return viec(cookieCache);
@@ -271,13 +277,18 @@ async function layBang(soCuaSo) {
   if (c) return c;
   const sid = TRAM[0].sid;
   const tBatDau = Date.now();
+  const nhatKy = [];
+  const ghi = (s) => nhatKy.push([Date.now() - tBatDau, s]);
+  nhatKyCuoi = { khoa, luc: new Date().toISOString(), nhatKy };
   const kq = await voiPhien(async (cookie) => {
+    ghi('có phiên');
     const mocDongHo = Math.ceil(Date.now() / 1000 / 600) * 600;
     const lapMoc = (mocTren) => Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
     const tomTat = (r) => ({ soMoc: r.stat.soMoc, moiNhat: r.stat.mocMoiNhat, msgs: r.stat.msgs, demo: r.stat.demo || 0, ms: r.stat.ms });
     // Cách A: mở trang chi tiết như trình duyệt (nhận cookie + mốc `localtime` của máy chủ) rồi mới mở WebSocket.
     const cachA = async () => {
       const trang = await layTrang(cookie, sid);
+      ghi(`trang ${trang.status} localtime=${trang.localtime} doiCookie=${!!trang.doiCookie}`);
       const conLai = Math.max(3000, Math.min(WS_TOTAL_MS, HAN_CHOT_MS - (Date.now() - tBatDau)));
       const r = await layLogDetail(trang.cookie, sid, lapMoc(trang.localtime || mocDongHo), conLai);
       r.stat.trang = { localtime: trang.localtime, status: trang.status, ms: trang.ms, doiCookie: !!trang.doiCookie };
@@ -297,8 +308,8 @@ async function layBang(soCuaSo) {
           if (k.status === 'fulfilled' && k.value.rows.size > 0 && !daCho) { daCho = true; setTimeout(xong, 2500); }
           if (dem === 2) xong();
         });
-      chay('A', cachA());
-      chay('B', cachB());
+      chay('A', cachA().then((r) => { ghi(`A xong: ${r.stat.soMoc} mốc, gói ${r.stat.msgs}/${r.stat.demo || 0}`); return r; }, (e) => { ghi(`A lỗi: ${e && e.message}`); throw e; }));
+      chay('B', cachB().then((r) => { ghi(`B xong: ${r.stat.soMoc} mốc, gói ${r.stat.msgs}/${r.stat.demo || 0}`); return r; }, (e) => { ghi(`B lỗi: ${e && e.message}`); throw e; }));
     });
     const a = kqCach.A || { status: 'rejected', reason: 'chưa xong khi cách kia đã có số liệu' };
     const b = kqCach.B || { status: 'rejected', reason: 'chưa xong khi cách kia đã có số liệu' };
@@ -477,14 +488,23 @@ const phanHoi = (status, body, cache) => new Response(JSON.stringify(body), {
   headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': cache },
 });
 
+// Hạn chót chung: Netlify cắt hàm ở ~10 giây và trả lỗi không có chữ "error" -> app chỉ hiện "Không tải được số liệu".
+// Tự cắt ở 9 giây để luôn trả JSON có lý do và nhật ký chẩn đoán.
+const quaGio = (ms) => new Promise((_, tu) => setTimeout(() => tu(new Error('kttvtudong: quá thời gian xử lý (máy chủ kttvtudong trả lời chậm hoặc không trả lời)')), ms));
+
 export default async (req) => {
+  const q = req && req.url ? new URL(req.url).searchParams : new URLSearchParams();
+  const loai = q.get('loai');
   try {
-    const q = req && req.url ? new URL(req.url).searchParams : new URLSearchParams();
-    const loai = q.get('loai');
-    if (['bang', 'gio', 'hoagio', 'mucnuoc'].includes(loai)) return phanHoi(200, await xuLyLoai(loai, q.get('hour')), 'public, max-age=180');
-    return phanHoi(200, await layTatCa(), 'public, max-age=120');
+    if (['bang', 'gio', 'hoagio', 'mucnuoc'].includes(loai)) {
+      return phanHoi(200, await Promise.race([xuLyLoai(loai, q.get('hour')), quaGio(HAN_CHOT_MS + 400)]), 'public, max-age=180');
+    }
+    return phanHoi(200, await Promise.race([layTatCa(), quaGio(HAN_CHOT_MS + 400)]), 'public, max-age=120');
   } catch (e) {
-    console.error('[kttvtudong] Lỗi:', e.message);
-    return phanHoi(502, { error: e.message }, 'no-store');
+    console.error('[kttvtudong] Lỗi:', e.message, JSON.stringify(nhatKyCuoi));
+    // Trạm đã có số liệu tốt trước đó (dù hết hạn bộ nhớ đệm): vẫn trả để bản đồ không mất trạm; popup tự cảnh báo số liệu cũ.
+    const cu = !loai && boNho.get('tatca');
+    if (cu && cu.data && cu.data.length) return phanHoi(200, cu.data, 'no-store');
+    return phanHoi(502, { error: e.message, chuanDoan: nhatKyCuoi }, 'no-store');
   }
 };
