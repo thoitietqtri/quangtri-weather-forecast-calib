@@ -251,12 +251,16 @@ async function layTrang(cookie, sid) {
       signal: AbortSignal.timeout(3500),
     });
   } catch {
-    return { localtime: null, status: 0, ms: Date.now() - t0 }; // quá giờ/lỗi mạng: vẫn đi tiếp bằng mốc tính từ đồng hồ
+    return { localtime: null, status: 0, ms: Date.now() - t0, cookie }; // quá giờ/lỗi mạng: vẫn đi tiếp bằng mốc tính từ đồng hồ
   }
   if (res.status >= 300 && res.status < 400) throw new Error('kttvtudong: phiên hết hạn (trang chi tiết chuyển hướng về đăng nhập)');
+  // Trình duyệt giữ mọi cookie mà trang đặt thêm/đổi (ví dụ kValidate, phiên) và gửi lại khi mở WebSocket -> làm giống vậy.
+  const jar = Object.fromEntries(cookie.split(/;\s*/).filter(Boolean).map((c) => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
+  gomCookie(res, jar);
+  const cookieMoi = jarToHeader(jar);
   const html = res.ok ? await res.text().catch(() => '') : '';
   const m = /var\s+localtime\s*=\s*(\d+)/.exec(html);
-  return { localtime: m ? parseInt(m[1], 10) : null, status: res.status, ms: Date.now() - t0 };
+  return { localtime: m ? parseInt(m[1], 10) : null, status: res.status, ms: Date.now() - t0, cookie: cookieMoi, doiCookie: cookieMoi !== cookie };
 }
 
 const CU_PHUT_LAM_MOI_PHIEN = 45; // số liệu mới nhất cũ hơn ngần này phút -> lần gọi sau đăng nhập lại phiên mới
@@ -268,21 +272,57 @@ async function layBang(soCuaSo) {
   const sid = TRAM[0].sid;
   const tBatDau = Date.now();
   const kq = await voiPhien(async (cookie) => {
-    const trang = await layTrang(cookie, sid);
-    // Mốc trên: lấy `localtime` do máy chủ ghi trong trang; không có thì làm tròn LÊN 10 phút từ đồng hồ.
-    const mocTren = trang.localtime || Math.ceil(Date.now() / 1000 / 600) * 600;
-    const moc = Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
-    const conLai = Math.max(3000, Math.min(WS_TOTAL_MS, HAN_CHOT_MS - (Date.now() - tBatDau)));
-    const r = await layLogDetail(cookie, sid, moc, conLai);
-    r.stat.trang = trang;
-    return r;
+    const mocDongHo = Math.ceil(Date.now() / 1000 / 600) * 600;
+    const lapMoc = (mocTren) => Array.from({ length: soCuaSo }, (_, k) => mocTren - k * WINDOW_SEC);
+    const tomTat = (r) => ({ soMoc: r.stat.soMoc, moiNhat: r.stat.mocMoiNhat, msgs: r.stat.msgs, demo: r.stat.demo || 0, ms: r.stat.ms });
+    // Cách A: mở trang chi tiết như trình duyệt (nhận cookie + mốc `localtime` của máy chủ) rồi mới mở WebSocket.
+    const cachA = async () => {
+      const trang = await layTrang(cookie, sid);
+      const conLai = Math.max(3000, Math.min(WS_TOTAL_MS, HAN_CHOT_MS - (Date.now() - tBatDau)));
+      const r = await layLogDetail(trang.cookie, sid, lapMoc(trang.localtime || mocDongHo), conLai);
+      r.stat.trang = { localtime: trang.localtime, status: trang.status, ms: trang.ms, doiCookie: !!trang.doiCookie };
+      return r;
+    };
+    // Cách B: mở WebSocket ngay (cách của các bản đầu).
+    const cachB = () => layLogDetail(cookie, sid, lapMoc(mocDongHo), WS_TOTAL_MS);
+    // Chạy song song; khi một cách đã có số liệu thì chỉ chờ cách kia thêm tối đa 2,5 giây (khỏi kéo dài khi một cách bị im lặng).
+    const kqCach = {};
+    await new Promise((xong) => {
+      let daCho = false;
+      let dem = 0;
+      const chay = (khoa, p) => p.then((v) => { kqCach[khoa] = { status: 'fulfilled', value: v }; }, (e) => { kqCach[khoa] = { status: 'rejected', reason: e }; })
+        .then(() => {
+          dem++;
+          const k = kqCach[khoa];
+          if (k.status === 'fulfilled' && k.value.rows.size > 0 && !daCho) { daCho = true; setTimeout(xong, 2500); }
+          if (dem === 2) xong();
+        });
+      chay('A', cachA());
+      chay('B', cachB());
+    });
+    const a = kqCach.A || { status: 'rejected', reason: 'chưa xong khi cách kia đã có số liệu' };
+    const b = kqCach.B || { status: 'rejected', reason: 'chưa xong khi cách kia đã có số liệu' };
+    const tot = [a, b].filter((x) => x.status === 'fulfilled' && x.value.rows.size > 0).map((x) => x.value);
+    if (!tot.length) {
+      // không cách nào có số liệu: ném lỗi (phiên có thể đã hỏng -> voiPhien đăng nhập lại)
+      const loi = (a.status === 'rejected' && a.reason) || (b.status === 'rejected' && b.reason) || new Error('kttvtudong: không có số liệu từ cả hai cách');
+      throw loi;
+    }
+    // chọn cách có mốc mới nhất; bằng nhau thì ưu tiên cách A
+    const chon = tot.length === 2 && tot[1].stat.mocMoiNhat > tot[0].stat.mocMoiNhat ? tot[1] : tot[0];
+    chon.stat.so = {
+      A: a.status === 'fulfilled' ? tomTat(a.value) : String(a.reason && a.reason.message || a.reason),
+      B: b.status === 'fulfilled' ? tomTat(b.value) : String(b.reason && b.reason.message || b.reason),
+      chon: chon === (a.status === 'fulfilled' ? a.value : null) ? 'A' : 'B',
+    };
+    return chon;
   });
   if (kq.rows.size === 0) {
     // Máy chủ không trả dòng số liệu nào: đừng cho lọt xuống làm "trạm biến mất" — dùng lại lần lấy tốt gần nhất, không có thì báo lỗi rõ.
     cookieCache = ''; // lần sau đăng nhập lại phiên mới
     const cu = boNho.get(khoa);
     if (cu && cu.data.rows.size) return cu.data;
-    throw new Error(`kttvtudong: máy chủ không trả số liệu nhật ký (trang: ${JSON.stringify(kq.stat.trang)}, gói: ${kq.stat.msgs}/${kq.stat.demo || 0}, ${kq.stat.ms} ms)`);
+    throw new Error(`kttvtudong: máy chủ không trả số liệu nhật ký (chi tiết: ${JSON.stringify(kq.stat.so || kq.stat.trang)}, gói: ${kq.stat.msgs}/${kq.stat.demo || 0}, ${kq.stat.ms} ms)`);
   }
   // Nếu số liệu vẫn quá cũ so với giờ hiện tại: bỏ phiên đang dùng, lần gọi kế tiếp sẽ đăng nhập lại phiên mới.
   if (kq.stat.mocMoiNhat && Date.now() - kq.stat.mocMoiNhat > CU_PHUT_LAM_MOI_PHIEN * 60000) cookieCache = '';
