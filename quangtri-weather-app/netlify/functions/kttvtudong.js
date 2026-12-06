@@ -283,6 +283,7 @@ async function layExcel(cookie, soCuaSo, msToiDa) {
     const tg = Number(hang[0]);
     if (!Number.isFinite(tg)) continue;
     const slot = Math.round(serialSangGiay(tg) / 600) * 600;
+    if (slot > Math.floor(Date.now() / 1000)) continue; // tệp luôn kèm hàng của mốc 10 phút CHƯA TỚI (lặp lại số liệu mốc trước): bỏ để không hiện giờ đo ở tương lai
     const r = {};
     cot.forEach((se, i) => {
       const v = hang[i + 1];
