@@ -562,3 +562,47 @@ input[type="date"] {
   font-size: 12px;
   cursor: pointer;
 }
+
+/* Nút © ghi nguồn bản đồ (thay dòng chữ attribution mặc định của Leaflet) */
+.nguon-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 1001;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  color: #333;
+  border: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  line-height: 24px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.nguon-btn:hover,
+.nguon-btn:active {
+  background: #fff;
+}
+
+.nguon-panel {
+  position: absolute;
+  right: 8px;
+  bottom: 38px;
+  z-index: 1001;
+  max-width: min(340px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #333;
+  font-size: 11px;
+  line-height: 1.5;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.nguon-panel a {
+  color: #0078a8;
+}

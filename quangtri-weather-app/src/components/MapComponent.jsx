@@ -17,7 +17,7 @@ import RainHourlyTable from './RainHourlyTable';
 import RainHourlyChart from './RainHourlyChart';
 import MuaThoiDoanChart from './MuaThoiDoanChart';
 import DuBaoMucNuoc from './DuBaoMucNuoc';
-import VisitCounter from './VisitCounter';
+import VisitCounter, { ThongKeTruyCap } from './VisitCounter';
 import InstallButton from './InstallButton';
 import TroLyAI from './TroLyAI';
 import GopY from './GopY';
@@ -336,6 +336,8 @@ function MapComponent() {
   const [showRain, setShowRain] = useState(true);
   const [showRainTable, setShowRainTable] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [visit, setVisit] = useState(null); // thống kê lượt truy cập (hiện ở cuối menu ☰)
+  const [showNguon, setShowNguon] = useState(false); // khung ghi nguồn bản đồ (nút ©)
   const [showGopY, setShowGopY] = useState(false); // khung "Góp ý cho admin"
   const [showForecastTable, setShowForecastTable] = useState(false);
   const [mucNuocStations, setMucNuocStations] = useState([]);
@@ -675,7 +677,7 @@ function MapComponent() {
 
   return (
     <div className="app-wrapper">
-      <VisitCounter />
+      <VisitCounter onData={setVisit} />
       <h2 className="app-title">
         <button onClick={() => setShowMenu(true)} className="hamburger-btn" aria-label="Mở menu chức năng">☰</button>
         <span className="app-title__icon" aria-hidden="true">⛅</span>
@@ -759,6 +761,7 @@ function MapComponent() {
               <MenuIcon ten="song" /><span>Dự báo Mực nước 6/12/18/24h tới</span>
             </button>
             <button onClick={() => { setShowGopY(true); setShowMenu(false); }}><MenuIcon ten="hoi" /><span>Góp ý cho admin</span></button>
+            <ThongKeTruyCap data={visit} />
           </div>
         </div>
       )}
@@ -833,6 +836,30 @@ function MapComponent() {
         >
           🏠
         </button>
+        {/* Ghi nguồn bản đồ nền: thay dòng chữ dài ở góc dưới bằng nút © nhỏ, bấm mở ra đầy đủ (vẫn giữ nguyên nội dung ghi nguồn theo giấy phép) */}
+        <button
+          className="nguon-btn"
+          onClick={() => setShowNguon((v) => !v)}
+          aria-label="Nguồn dữ liệu bản đồ"
+          aria-expanded={showNguon}
+          title="Nguồn dữ liệu bản đồ"
+        >
+          ©
+        </button>
+        {showNguon && (
+          <div className="nguon-panel" role="dialog" aria-label="Nguồn dữ liệu bản đồ">
+            <a href="https://leafletjs.com" target="_blank" rel="noopener noreferrer">Leaflet</a>
+            {' | Map data: © '}
+            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
+            {' contributors, '}
+            <a href="http://viewfinderpanoramas.org" target="_blank" rel="noopener noreferrer">SRTM</a>
+            {' | Map style: © '}
+            <a href="https://opentopomap.org" target="_blank" rel="noopener noreferrer">OpenTopoMap</a>
+            {' ('}
+            <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener noreferrer">CC-BY-SA</a>
+            {')'}
+          </div>
+        )}
         <TroLyAI
           rainStations={rainStations}
           mucNuocStations={mucNuocStations}
@@ -841,7 +868,7 @@ function MapComponent() {
           selectedDate={selectedDate}
         />
         {geoData ? (
-          <MapContainer center={QT_CENTER} zoom={QT_ZOOM} maxBoundsViscosity={1.0} className="responsive-map" ref={mapRef}>
+          <MapContainer center={QT_CENTER} zoom={QT_ZOOM} maxBoundsViscosity={1.0} className="responsive-map" ref={mapRef} attributionControl={false}>
             <GioiHanBanDo />
             <TileLayer url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="http://viewfinderpanoramas.org">SRTM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)' maxZoom={17} />
             {viTriNguoiDung && (
